@@ -3824,20 +3824,24 @@
       return texture;
     }
 
-    // "STORM CHASER" lettering for the doors
+    // "STORM CHASER" lettering for the flanks: red letters with a thin white outline
     function createDecalTexture() {
       const [canvas, ctx] = makeCanvas(1024, 256);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '900 110px system-ui, sans-serif';
-      ctx.lineWidth = 10;
-      ctx.strokeStyle = '#111';
-      ctx.strokeText('STORM CHASER', 512, 100);
-      ctx.fillStyle = '#f2f2ee';
-      ctx.fillText('STORM CHASER', 512, 100);
-      ctx.font = '700 44px system-ui, sans-serif';
-      ctx.fillStyle = '#ff7a1a';
-      ctx.fillText('MOBILE WEATHER UNIT 7', 512, 200);
+      ctx.font = 'italic 900 118px system-ui, sans-serif';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = '#0d0d0e';
+      ctx.strokeText('STORM CHASER', 512, 104);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#f2f2ee';
+      ctx.strokeText('STORM CHASER', 512, 104);
+      ctx.fillStyle = '#d0181f';
+      ctx.fillText('STORM CHASER', 512, 104);
+      ctx.font = '700 40px system-ui, sans-serif';
+      ctx.fillStyle = '#e8e8e4';
+      ctx.fillText('TORNADO INTERCEPT  ·  MOBILE WEATHER UNIT 7', 512, 204);
       const rnd = makeRandom(8);
       for (let i = 0; i < 300; i++) {        // chipped and dirty
         ctx.clearRect(rnd() * 1024, rnd() * 256, 1 + rnd() * 3, 1 + rnd() * 2);
@@ -4106,13 +4110,13 @@
     }
     const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 
-    // The SUV's front doors: their front and back edges (z), sill and top (y), how thick they are, the
-    // hinge line they swing on (just outside the skin, by the front edge) and how far they open (radians)
-    const DOOR = { front: -0.95, back: 0.02, sill: 0.76, top: 1.92, thickness: 0.07, hingeX: 1.1, hingeZ: -0.98, swing: 1.15 };
+    // The SUV's gull-wing front doors: their front and back edges (z) and sill (y), how thick they are, the
+    // hinge line along the edge of the roof (x, y) that they lift up and out on, and how far they open (radians)
+    const DOOR = { front: -0.95, back: 0.25, sill: 0.76, thickness: 0.07, hingeX: 0.7, hingeY: 2.04, swing: 1.95 };
 
     // The anchor spikes: where the ports are in the side panels, and how far the spikes travel
     const SPIKE = {
-      ports: [-0.55, 0.55], portHalf: 0.16, portY0: 0.26, portY1: 0.6,   // port centres along the side, half-width, bottom, top
+      ports: [-0.55, 0.55], portHalf: 0.16, portY0: 0.24, portY1: 0.6,   // port centres along the skirt, half-width, bottom, top
       stowed: 0.95, deployed: 1.45,          // sideways position of the spike, in its bay and out through the port
       top: 0.55, sleeveBottom: 0.335,        // the drill bit's top when stowed, and the bottom of its sleeve
       drill: 0.86, groundAt: 0.21,           // how far the bit screws down, and how far it goes before it reaches the soil
@@ -4157,10 +4161,12 @@
       reflectiveMaterials.push(shell, edge, plastic, trim, steel, chrome, glass, lens, orange, armour, hazard, headlightMaterial);
 
       // ---- Armoured shell ----
-      // A tornado intercept vehicle is a pickup chassis inside a welded box of flat steel plates: a long,
-      // low, sloping nose that the wind presses down on instead of lifting, slab sides that lean inward,
-      // small thick windows, a turret on the roof, and skirts that drop to the ground so the wind can't get
-      // underneath. Every face is a flat plate, so the shell uses flat shading (see `shell` above).
+      // A tornado intercept vehicle: a full-size SUV inside a welded shell of flat, matte black steel plates.
+      // Armoured skirts come down almost to the ground and hide the wheels, so the wind can't get underneath;
+      // the hood rises to a ridge down the middle; and above the belt line the cabin narrows in steps (side
+      // plates, then steep "shoulder" plates, then the roof) so the wind slides over it. The front doors are
+      // gull-wings, hinged along the edge of the roof. Every face is a flat plate, so the shell uses flat
+      // shading (see `shell` above), and red pinstripes pick out the main lines.
       const put = (geometry, material, v, rx = 0, ry = 0, rz = 0) => part(geometry, material, v.x, v.y, v.z, rx, ry, rz);
 
       // A flat plate drawn in 2D: `outline` and window `holes` are lists of [a, b] points, and at(a, b)
@@ -4182,67 +4188,154 @@
         geometry.computeVertexNormals();
         return geometry;
       };
+      // A plate through a few corner points in 3D (split into triangles from the first one), facing `out`.
+      // The nose is built from these, so it breaks up into angled facets like cut armour.
+      const _ab = V3(0, 0, 0), _ac = V3(0, 0, 0);
+      const facet = (points, out) => {
+        const positions = [];
+        for (let k = 1; k < points.length - 1; k++) {
+          let a = points[0], b = points[k], c = points[k + 1];
+          if (_ab.subVectors(b, a).cross(_ac.subVectors(c, a)).dot(out) < 0) [b, c] = [c, b];
+          positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        const uv = new Float32Array((positions.length / 3) * 2);
+        for (let i = 1; i < uv.length; i += 2) uv[i] = 1.9;     // a clean spot of the paint
+        geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        geometry.computeVertexNormals();
+        part(geometry, shell);
+      };
 
-      // Lower hull, up to the window line: a side outline (+x = forward) with angular wheel openings and the
-      // two nose plates, extruded across the width with chamfered (45°) edges along the sides
-      const HULL_HALF = 1.08;
-      const hullShape = new THREE.Shape();
-      hullShape.moveTo(-2.72, 1.24);
-      hullShape.lineTo(-2.72, 0.76);
-      hullShape.lineTo(-2.58, 0.5);
-      hullShape.lineTo(-2.08, 0.5);
-      hullShape.lineTo(-1.88, 0.98);       // rear wheel opening
-      hullShape.lineTo(-1.12, 0.98);
-      hullShape.lineTo(-0.98, 0.66);       // between the wheels the hull sits higher: the side panels and
-      hullShape.lineTo(0.98, 0.66);        // the spike bays fill the space underneath
-      hullShape.lineTo(1.12, 0.98);        // front wheel opening
-      hullShape.lineTo(1.88, 0.98);
-      hullShape.lineTo(2.08, 0.5);
-      hullShape.lineTo(2.55, 0.5);
-      hullShape.lineTo(2.9, 0.64);         // chin
-      hullShape.lineTo(2.64, 1.02);        // steep lower nose plate, with the headlights
-      hullShape.lineTo(1.16, 1.24);        // long, low upper nose plate, up to the windscreen
-      // The door openings: a notch through the hull by the front seats (the footwells). The chamfer round
-      // each side face widens it by 5 cm, so on the outside it is exactly the size of the door.
-      hullShape.lineTo(-DOOR.front - 0.05, 1.24);
-      hullShape.lineTo(-DOOR.front - 0.05, DOOR.sill + 0.05);
-      hullShape.lineTo(-DOOR.back + 0.05, DOOR.sill + 0.05);
-      hullShape.lineTo(-DOOR.back + 0.05, 1.24);
-      hullShape.closePath();
-      const hull = new THREE.ExtrudeGeometry(hullShape, {
-        depth: HULL_HALF * 2 - 0.1, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelOffset: -0.05, bevelSegments: 1, UVGenerator: sideUV,
-      });
-      hull.translate(0, 0, -(HULL_HALF - 0.05)).rotateY(Math.PI / 2);
-      part(hull, shell);
+      // The shape across the vehicle, from the ground up (half-widths, in metres)
+      const W = 1.18, SK0 = 0.16, SK1 = 0.66;                     // skirts: straight down, from 16 to 66 cm off the ground
+      const BELT = 1.2, YS = 1.8, ROOF = DOOR.hingeY, ROOF_HALF = DOOR.hingeX;   // belt line, top of the side plates, roof
+      const Y0 = 1.18;                                            // the windscreen and back plates start just inside the hull
+      const FLANK_TILT = Math.atan2(W - 1.08, BELT - SK1);        // how far each band of plates leans in toward the top
+      const SIDE_TILT = Math.atan2(0.16, YS - BELT), SHOULDER_TILT = Math.atan2(0.92 - ROOF_HALF, ROOF - YS);
+      const flankX = (y) => W - (y - SK1) * Math.tan(FLANK_TILT);                                  // the flank, 1.18 → 1.08
+      const cabHalf = (y) => (y <= YS ? 1.08 - (y - BELT) * Math.tan(SIDE_TILT) : 0.92 - (y - YS) * Math.tan(SHOULDER_TILT));
+      const flankPt = (sx, z, y, out = 0) => V3(sx * (flankX(y) + out * Math.cos(FLANK_TILT)), y + out * Math.sin(FLANK_TILT), z);
+      // a point on the cabin's side (sx = -1 left, +1 right), `out` metres off its surface. At the shoulder crease
+      // (y = YS) you can say which plate you mean.
+      const onSide = (sx, z, y, out = 0, band = y > YS + 1e-6 ? 'shoulder' : 'side') => {
+        const t = band === 'shoulder' ? SHOULDER_TILT : SIDE_TILT;
+        return V3(sx * (cabHalf(y) + out * Math.cos(t)), y + out * Math.sin(t), z);
+      };
+      const screenZ = (y) => -1.16 + (y - 1.24) * 0.925;          // the windscreen line, seen from the side
+      const doorZ = (y) => DOOR.front + (y - BELT) * 0.774;       // the doors' front edge above the belt (the A-pillar)
+      const slopeZ = (y) => 2.28 + ((ROOF - y) / 0.44) * 0.4;     // the sloping back of the roof
+      const beltY = (z) => (z >= -1.2 ? BELT : BELT - (-1.2 - z) * (0.16 / 1.3));   // the belt line dips toward the nose
+      const FACE_TILT = Math.atan(0.318), DAM_TILT = Math.atan(0.409);
+      const faceZ = (y) => -2.84 + (y - 0.6) * 0.318;             // the front plate (headlights, grille), leaning back
+      const damZ = (y) => -2.66 - (y - SK0) * 0.409;              // the air dam under it, sloping back to the ground
+      const onFace = (x, y, out = 0) => V3(x, y + out * Math.sin(FACE_TILT), faceZ(y) - out * Math.cos(FACE_TILT));
+      const onDam = (x, y, out = 0) => V3(x, y - out * Math.sin(DAM_TILT), damZ(y) - out * Math.cos(DAM_TILT));
+      const NOSE = -2.5, TAIL = 2.7;                              // where the straight sides end
+      const SILL = DOOR.sill, T = DOOR.thickness;
+      const zy = (points) => points.map(([z, y]) => [-z, y]);     // side outlines are written (z, y); plates take (-z, y), their mud-texture position
+      const line = (points, radius, material) => { for (let k = 0; k < points.length - 1; k++) strut(points[k], points[k + 1], radius, material); };
+      const bolt = () => new THREE.CylinderGeometry(0.014, 0.014, 0.014, 6);
+      const stripe = new THREE.MeshStandardMaterial({ color: 0xc8161d, roughness: 0.45, metalness: 0.2, envMap });
+      reflectiveMaterials.push(stripe);
+      const { ports, portHalf, portY0, portY1 } = SPIKE;
 
-      // Cabin: five plates welded on top of the hull. Its sides lean inward toward the roof.
-      const Y0 = 1.18, ROOF = 2.04;                                   // cabin plates start inside the hull
-      const TILT = Math.atan2(0.2, 0.8);                              // how far the sides lean in
-      const cabHalf = (y) => 1.06 - 0.25 * (y - 1.24);                // half-width of the cabin at height y
-      const screenZ = (y) => -1.16 + (y - 1.24) * 0.925;              // the windscreen line, seen from the side
-      const doorZ = (y) => -0.95 + (y - 1.24) * 0.868;                // the door's front edge, parallel to it
-      const onSide = (sx, z, y, out = 0) => V3(sx * (cabHalf(y) + out * Math.cos(TILT)), y + out * Math.sin(TILT), z);
-      // each side plate has the door cut out of it (the doors are built on their own, further down)
-      const sideOutline = [[screenZ(Y0), Y0], [-0.42, ROOF], [2.28, ROOF], [2.68, 1.6], [2.702, Y0],
-        [DOOR.back, Y0], [DOOR.back, DOOR.top], [doorZ(DOOR.top), DOOR.top], [doorZ(Y0), Y0]];
-      const doorWindow = [[doorZ(1.42) + 0.1, 1.42], [doorZ(1.82) + 0.1, 1.82], [-0.1, 1.82], [-0.1, 1.42]];
-      const sideWindows = [
-        [[2.08, 1.48], [2.08, 1.78], [2.36, 1.78], [2.36, 1.48]],                             // a small one at the back
-      ];
-      // the windscreen, roof, rear slope and back are drawn on a (u, v) grid: u = -1…1 across, v = 0…1 along
-      const square = [[-1, 0], [1, 0], [1, 1], [-1, 1]];
+      // ---- Skirts and flanks: the skirts carry the spike ports (see the anchors below); the flanks lean in a
+      // little and have the bottom of each door cut out of them ----
+      for (const sx of [-1, 1]) {
+        const portHoles = ports.map((z) => zy([[z - portHalf, portY0], [z + portHalf, portY0], [z + portHalf, portY1], [z - portHalf, portY1]]));
+        part(flatPlate(zy([[NOSE, SK0], [TAIL, SK0], [TAIL, SK1], [NOSE, SK1]]), portHoles, (a, b) => V3(sx * W, b, -a), V3(sx, 0, 0)), shell);
+        const flank = flatPlate(zy([[NOSE, SK1], [TAIL, SK1], [TAIL, BELT], [DOOR.back, BELT], [DOOR.back, SILL], [DOOR.front, SILL],
+          [DOOR.front, BELT], [-1.2, BELT], [NOSE, beltY(NOSE)]]), [], (a, b) => flankPt(sx, -a, b), V3(sx, 0, 0));
+        part(flank.clone(), lining);
+        part(flank, shell);
+        for (const z of ports) {
+          // a steel frame round each port, and the bay behind it
+          const x = sx * (W + 0.012), z0 = z - portHalf, z1 = z + portHalf;
+          line([V3(x, portY0, z0), V3(x, portY0, z1), V3(x, portY1, z1), V3(x, portY1, z0), V3(x, portY0, z0)], 0.014, edge);
+          const bayY = (portY0 + portY1) / 2, bayH = portY1 - portY0, bayW = W - 0.78;
+          part(new THREE.BoxGeometry(0.02, bayH, portHalf * 2), plastic, sx * 0.78, bayY, z);                                    // back wall
+          for (const y of [portY0, portY1]) part(new THREE.BoxGeometry(bayW, 0.02, portHalf * 2), plastic, sx * (0.78 + bayW / 2), y, z);   // floor and ceiling
+          for (const dz of [-portHalf, portHalf]) part(new THREE.BoxGeometry(bayW, bayH, 0.02), plastic, sx * (0.78 + bayW / 2), bayY, z + dz);   // sides
+        }
+      }
+      // the back of the hull
+      part(flatPlate([[-W, SK0], [W, SK0], [W, SK1], [flankX(BELT), BELT], [-flankX(BELT), BELT], [-W, SK1]], [], (x, y) => V3(x, y, TAIL), V3(0, 0, 1)), shell);
+
+      // ---- Nose: a hood of angled plates rising to a ridge, a front plate with the headlights and grille, an
+      // air dam under it, and plates cut across the corners ----
+      const ridgeBack = V3(0, 1.33, screenZ(1.33)), ridgeFront = V3(0, 1.08, faceZ(1.08));
+      for (const sx of [-1, 1]) {
+        const beltBack = V3(sx * flankX(BELT), BELT, screenZ(BELT)), beltFront = flankPt(sx, NOSE, beltY(NOSE));
+        const faceTop = V3(sx * 0.98, 1.0, faceZ(1.0)), faceBottom = V3(sx * 0.98, 0.6, faceZ(0.6)), damBottom = V3(sx * 0.98, SK0, damZ(SK0));
+        const skirtTop = V3(sx * W, SK1, NOSE), skirtBottom = V3(sx * W, SK0, NOSE);
+        const up = V3(0, 1, -0.3), corner = V3(sx, 0, -1);
+        facet([ridgeBack, beltBack, beltFront], up);
+        facet([ridgeBack, beltFront, faceTop], up);
+        facet([ridgeBack, faceTop, ridgeFront], up);
+        facet([faceBottom, faceTop, beltFront, skirtTop], corner);
+        facet([damBottom, faceBottom, skirtTop, skirtBottom], corner);
+        // welded seams round the corner plates, and red pinstripes along the hood's creases
+        line([faceTop, faceBottom, damBottom], 0.014, edge);
+        line([beltFront, skirtTop, skirtBottom], 0.014, edge);
+        const lift = (v) => v.clone().add(V3(0, 0.007, 0));
+        strut(lift(ridgeBack), lift(beltFront), 0.007, stripe);
+        strut(lift(beltFront), lift(faceTop), 0.007, stripe);
+        // headlights: two lamps and a light strip in a housing at each corner of the front plate
+        put(new THREE.BoxGeometry(0.42, 0.17, 0.05), plastic, onFace(sx * 0.71, 0.87, 0.02), FACE_TILT);
+        for (const x of [0.61, 0.8]) put(new THREE.BoxGeometry(0.15, 0.1, 0.012), headlightMaterial, onFace(sx * x, 0.885, 0.05), FACE_TILT);
+        put(new THREE.BoxGeometry(0.38, 0.018, 0.012), drlMaterial, onFace(sx * 0.71, 0.815, 0.05), FACE_TILT);
+        put(new THREE.BoxGeometry(0.4, 0.15, 0.006), lens, onFace(sx * 0.71, 0.87, 0.062), FACE_TILT);
+        // fog lamps and recovery shackles in the air dam
+        put(new THREE.BoxGeometry(0.17, 0.07, 0.03), plastic, onDam(sx * 0.66, 0.42, 0.015), -DAM_TILT);
+        put(new THREE.BoxGeometry(0.13, 0.045, 0.012), headlightMaterial, onDam(sx * 0.66, 0.42, 0.034), -DAM_TILT);
+        put(new THREE.TorusGeometry(0.045, 0.014, 8, 16), orange, onDam(sx * 0.42, 0.25, 0.05), 0, Math.PI / 2);
+        // an indicator on each corner plate, facing out of it
+        const centre = faceBottom.clone().add(faceTop).add(beltFront).add(skirtTop).multiplyScalar(0.25);
+        const normal = V3(0, 0, 0).subVectors(faceTop, faceBottom).cross(V3(0, 0, 0).subVectors(skirtTop, faceBottom)).normalize();
+        if (normal.dot(corner) < 0) normal.negate();
+        const facing = new THREE.Euler().setFromQuaternion(new THREE.Quaternion().setFromUnitVectors(V3(0, 0, -1), normal));
+        put(new THREE.BoxGeometry(0.16, 0.06, 0.02), indicatorMaterial, centre.addScaledVector(normal, 0.01), facing.x, facing.y, facing.z);
+      }
+      part(cleanUV(flatPlate([[-0.98, 0.6], [0.98, 0.6], [0.98, 1.0], [0, 1.08], [-0.98, 1.0]], [], (x, y) => V3(x, y, faceZ(y)), V3(0, 0.3, -1))), shell);
+      part(flatPlate([[-0.98, SK0], [0.98, SK0], [0.98, 0.6], [-0.98, 0.6]], [], (x, y) => V3(x, y, damZ(y)), V3(0, -0.4, -1)), shell);
+      strut(V3(-0.98, 0.6, faceZ(0.6)), V3(0.98, 0.6, faceZ(0.6)), 0.014, edge);
+      // red pinstripes down the ridge and along the top of the front plate
+      strut(ridgeBack.clone().add(V3(0, 0.007, 0)), ridgeFront.clone().add(V3(0, 0.007, 0)), 0.007, stripe);
+      line([onFace(-0.98, 0.985, 0.006), onFace(0, 1.065, 0.006), onFace(0.98, 0.985, 0.006)], 0.007, stripe);
+      // the grille: a big black mesh in a steel frame, with bars across it
+      put(new THREE.BoxGeometry(0.88, 0.3, 0.03), plastic, onFace(0, 0.82, 0.012), FACE_TILT);
+      for (let k = 0; k < 6; k++) put(new THREE.BoxGeometry(0.84, 0.016, 0.03), trim, onFace(0, 0.705 + k * 0.046, 0.034), FACE_TILT);
+      put(new THREE.BoxGeometry(0.03, 0.28, 0.03), trim, onFace(0, 0.82, 0.036), FACE_TILT);
+      line([onFace(-0.45, 0.665, 0.03), onFace(0.45, 0.665, 0.03), onFace(0.45, 0.975, 0.03), onFace(-0.45, 0.975, 0.03), onFace(-0.45, 0.665, 0.03)], 0.012, edge);
+      for (let x = -0.88; x < 0.9; x += 0.16) put(bolt(), edge, onFace(x, 1.04 - (0.08 * Math.abs(x)) / 0.98, 0.004), FACE_TILT - Math.PI / 2);
+      // winch fairlead and hook in the middle of the air dam
+      put(new THREE.BoxGeometry(0.24, 0.08, 0.025), steel, onDam(0, 0.48, 0.015), -DAM_TILT);
+      put(new THREE.TorusGeometry(0.035, 0.012, 8, 14, Math.PI * 1.5), orange, onDam(0, 0.41, 0.05), 0, Math.PI / 2);
+
+      // ---- Cabin: windscreen, roof, back, and the side and shoulder plates either side of the doors ----
+      const vS = (YS - Y0) / (ROOF - Y0), vK = (ROOF - YS) / 0.44;      // where the windscreen and the back slope bend at the shoulders
       const windscreenAt = (u, v) => { const y = Y0 + (ROOF - Y0) * v; return V3(u * cabHalf(y), y, screenZ(y)); };
-      const roofAt = (u, v) => V3(u * cabHalf(ROOF), ROOF, -0.42 + 2.7 * v);
+      const roofAt = (u, v) => V3(u * ROOF_HALF, ROOF, -0.42 + 2.7 * v);
       const slopeAt = (u, v) => { const y = ROOF - 0.44 * v; return V3(u * cabHalf(y), y, 2.28 + 0.4 * v); };
       const backAt = (u, v) => { const y = 1.6 - (1.6 - Y0) * v; return V3(u * cabHalf(y), y, 2.68 + 0.022 * v); };
       const panels = [
-        { outline: square, at: windscreenAt, out: V3(0, 0.68, -0.73),
-          holes: [[[-0.86, 0.36], [-0.06, 0.36], [-0.06, 0.84], [-0.86, 0.84]], [[0.06, 0.36], [0.86, 0.36], [0.86, 0.84], [0.06, 0.84]]] },
-        { outline: square, at: roofAt, out: V3(0, 1, 0), holes: [] },
-        { outline: square, at: slopeAt, out: V3(0, 0.67, 0.74), holes: [[[-0.42, 0.25], [0.42, 0.25], [0.42, 0.72], [-0.42, 0.72]]] },
-        { outline: square, at: backAt, out: V3(0, 0, 1), holes: [] },
+        { outline: [[-1, 0], [1, 0], [1, vS], [1, 1], [-1, 1], [-1, vS]], at: windscreenAt, out: V3(0, 0.68, -0.73),
+          holes: [[[-0.9, 0.33], [0.9, 0.33], [0.9, 0.86], [-0.9, 0.86]]] },
+        { outline: [[-1, 0], [1, 0], [1, 1], [-1, 1]], at: roofAt, out: V3(0, 1, 0), holes: [] },
+        { outline: [[-1, 0], [1, 0], [1, vK], [1, 1], [-1, 1], [-1, vK]], at: slopeAt, out: V3(0, 0.67, 0.74), holes: [[[-0.42, 0.25], [0.42, 0.25], [0.42, 0.72], [-0.42, 0.72]]] },
+        { outline: [[-1, 0], [1, 0], [1, 1], [-1, 1]], at: backAt, out: V3(0, 0, 1), holes: [] },
       ];
-      for (const sx of [-1, 1]) panels.push({ outline: sideOutline, at: (z, y) => V3(sx * cabHalf(y), y, z), out: V3(sx, 0, 0), holes: sideWindows, side: true });
+      for (const sx of [-1, 1]) {
+        const sideAt = (a, b) => onSide(sx, -a, b, 0, 'side'), shoulderAt = (a, b) => onSide(sx, -a, b, 0, 'shoulder');
+        panels.push(
+          { outline: zy([[screenZ(BELT), BELT], [DOOR.front, BELT], [doorZ(YS), YS], [screenZ(YS), YS]]), at: sideAt, out: V3(sx, 0, 0), holes: [], side: true },
+          { outline: zy([[DOOR.back, BELT], [TAIL, BELT], [2.68, 1.6], [slopeZ(YS), YS], [DOOR.back, YS]]), at: sideAt, out: V3(sx, 0, 0), side: true,
+            holes: [zy([[0.5, 1.44], [1.25, 1.44], [1.25, 1.72], [0.5, 1.72]]), zy([[2.08, 1.46], [2.36, 1.46], [2.36, 1.72], [2.08, 1.72]])] },
+          { outline: zy([[screenZ(YS), YS], [doorZ(YS), YS], [doorZ(ROOF), ROOF], [screenZ(ROOF), ROOF]]), at: shoulderAt, out: V3(sx, 0, 0), holes: [], side: true },
+          { outline: zy([[DOOR.back, YS], [slopeZ(YS), YS], [2.28, ROOF], [DOOR.back, ROOF]]), at: shoulderAt, out: V3(sx, 0, 0), holes: [], side: true },
+        );
+      }
       for (const panel of panels) {
         const geometry = flatPlate(panel.outline, panel.holes, panel.at, panel.out);
         if (!panel.side) cleanUV(geometry);
@@ -4255,142 +4348,134 @@
           for (let k = 0; k < hole.length; k++) strut(panel.at(...hole[k]), panel.at(...hole[(k + 1) % hole.length]), 0.022, rubber);
         }
       }
-      // Welded edges where the plates meet catch the light
-      const cabinCorners = (sx) => [V3(sx * cabHalf(1.2), 1.2, screenZ(1.2)), V3(sx * cabHalf(ROOF), ROOF, -0.42),
-        V3(sx * cabHalf(ROOF), ROOF, 2.28), V3(sx * cabHalf(1.6), 1.6, 2.68), V3(sx * cabHalf(1.2), 1.2, 2.701)];
+      // Welded edges where the plates meet catch the light; the doors carry their own pieces
       for (const sx of [-1, 1]) {
-        const c = cabinCorners(sx);
-        for (let k = 0; k < 4; k++) strut(c[k], c[k + 1], 0.016, edge);
-        // along the bottom, leaving a gap for the door (which carries its own piece)
-        strut(c[4], V3(c[4].x, 1.2, DOOR.back), 0.016, edge);
-        strut(V3(c[0].x, 1.2, doorZ(1.2)), c[0], 0.016, edge);
+        line([onSide(sx, screenZ(BELT), BELT), onSide(sx, screenZ(YS), YS), V3(sx * ROOF_HALF, ROOF, -0.42), V3(sx * ROOF_HALF, ROOF, 2.28),
+          onSide(sx, slopeZ(YS), YS), onSide(sx, 2.68, 1.6), onSide(sx, TAIL, BELT)], 0.016, edge);
+        strut(onSide(sx, screenZ(YS), YS), onSide(sx, doorZ(YS), YS), 0.016, edge);         // shoulder crease
+        strut(onSide(sx, DOOR.back, YS), onSide(sx, slopeZ(YS), YS), 0.016, edge);
+        strut(onSide(sx, screenZ(BELT), BELT), onSide(sx, DOOR.front, BELT), 0.016, edge);   // belt crease
+        strut(onSide(sx, DOOR.back, BELT), onSide(sx, TAIL, BELT), 0.016, edge);
+        strut(flankPt(sx, NOSE, SK1), flankPt(sx, TAIL, SK1), 0.016, edge);                  // top of the skirt
+        // a red pinstripe just under the belt line, from the tail to the nose
+        strut(flankPt(sx, TAIL, BELT - 0.03, 0.004), flankPt(sx, DOOR.back, BELT - 0.03, 0.004), 0.007, stripe);
+        line([flankPt(sx, DOOR.front, BELT - 0.03, 0.004), flankPt(sx, -1.2, BELT - 0.03, 0.004), flankPt(sx, NOSE, beltY(NOSE) - 0.03, 0.004)], 0.007, stripe);
+        // bolt heads along the top of the side plates
+        for (let z = 0.4; z < 2.3; z += 0.2) put(bolt(), edge, onSide(sx, z, YS - 0.035, 0.004, 'side'), 0, 0, sx * (SIDE_TILT - Math.PI / 2));
       }
-      for (const k of [1, 2, 3]) strut(cabinCorners(-1)[k], cabinCorners(1)[k], 0.016, edge);
-      // bolt heads in a row along the top of each side
-      const bolt = () => new THREE.CylinderGeometry(0.014, 0.014, 0.014, 6);
-      for (const sx of [-1, 1]) {
-        for (let z = -0.25; z < 2.25; z += 0.2) put(bolt(), edge, onSide(sx, z, 1.98, 0.004), 0, 0, sx * (TILT - Math.PI / 2));
-      }
+      for (const z of [-0.42, 2.28]) strut(V3(-ROOF_HALF, ROOF, z), V3(ROOF_HALF, ROOF, z), 0.016, edge);
+      strut(onSide(-1, 2.68, 1.6), onSide(1, 2.68, 1.6), 0.016, edge);
       // windscreen wipers parked along the bottom of the glass
-      for (const u0 of [-0.8, 0.12]) strut(windscreenAt(u0, 0.375).addScaledVector(panels[0].out, 0.03), windscreenAt(u0 + 0.66, 0.39).addScaledVector(panels[0].out, 0.03), 0.007, rubber);
+      for (const u0 of [-0.8, 0.1]) strut(windscreenAt(u0, 0.345).addScaledVector(panels[0].out, 0.03), windscreenAt(u0 + 0.66, 0.36).addScaledVector(panels[0].out, 0.03), 0.007, rubber);
+      // the cabin floor, and the tops of the door sills, so you can't see the ground through an open door
+      part(new THREE.BoxGeometry(2.0, 0.03, 3.75), plastic, 0, 0.8, 0.8);
+      for (const sx of [-1, 1]) {
+        part(new THREE.BoxGeometry(flankX(SILL) - 0.92, 0.04, DOOR.back - DOOR.front), trim, sx * (flankX(SILL) + 0.92) / 2, SILL - 0.02, (DOOR.front + DOOR.back) / 2);
+      }
 
-      // ---- Doors, mirrors, lettering ----
+      // ---- Gull-wing doors ----
+      // Each front door is hinged along the edge of the roof and lifts up and out. Its bottom is part of the
+      // flank, its top part of the cabin side and the shoulder above it, with the window in the middle. The
+      // driver's door (left) opens when you get in or out, held up by a gas strut. A door is two skins 7 cm apart,
+      // painted steel outside and the cabin lining inside, with a rubber seal round its edge.
       const decal = new THREE.MeshStandardMaterial({
         map: createDecalTexture(), transparent: true, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -2,
       });
-      // The front doors. Each one is its own part, hung on a hinge line just outside its front edge, so it can
-      // swing open: the driver's door (left) opens and slams shut when you get in or out. A door is two
-      // skins 7 cm apart, painted steel outside and the cabin lining inside, with a rubber seal round its edge.
       const doors = {};
-      const T = DOOR.thickness;
+      let doorStrut = null;
+      const doorWindow = zy([[doorZ(1.4) + 0.1, 1.4], [0.12, 1.4], [0.12, 1.74], [doorZ(1.74) + 0.1, 1.74]]);
+      // round the edge of a door: up the front, along the hinge, down the back and along the sill
+      const rim = (sx, out) => [flankPt(sx, DOOR.front, SILL, out), flankPt(sx, DOOR.front, BELT, out), onSide(sx, doorZ(YS), YS, out, 'side'),
+        onSide(sx, doorZ(ROOF), ROOF, out, 'shoulder'), onSide(sx, DOOR.back, ROOF, out, 'shoulder'), onSide(sx, DOOR.back, YS, out, 'side'),
+        flankPt(sx, DOOR.back, BELT, out), flankPt(sx, DOOR.back, SILL, out), flankPt(sx, DOOR.front, SILL, out)];
       for (const sx of [-1, 1]) {
         const hinge = new THREE.Group();
-        hinge.position.set(sx * DOOR.hingeX, 0, DOOR.hingeZ);
+        hinge.position.set(sx * ROOF_HALF, ROOF, 0);
         body.add(hinge);
         const panel = new THREE.Group();          // the door, drawn in the body's own coordinates
-        panel.position.set(-sx * DOOR.hingeX, 0, -DOOR.hingeZ);
+        panel.position.set(-sx * ROOF_HALF, -ROOF, 0);
         hinge.add(panel);
         const d = createPartCollector(panel);
-        // lower half, flush with the hull. (a, b) = (-z, y) are the hull's own texture coordinates, so the mud lines up
-        const lowerAt = (inward) => (a, b) => V3(sx * (HULL_HALF - inward), b, -a);
-        const lowerOutline = [[-DOOR.front, DOOR.sill], [-DOOR.back, DOOR.sill], [-DOOR.back, 1.19], [-DOOR.front, 1.19]];
-        d.part(flatPlate(lowerOutline, [], lowerAt(0), V3(sx, 0, 0)), shell);
-        d.part(flatPlate(lowerOutline, [], lowerAt(T), V3(sx, 0, 0)), lining);
-        d.part(cleanUV(flatPlate([[-DOOR.front, 0], [-DOOR.back, 0], [-DOOR.back, 1], [-DOOR.front, 1]], [],   // the chamfer along the hull's top
-          (a, t) => V3(sx * (HULL_HALF - 0.05 * t), 1.19 + 0.05 * t, -a), V3(sx, 1, 0))), shell);
-        // upper half, leaning in with the cabin side, with the window in it
-        const upperOutline = [[doorZ(Y0), Y0], [doorZ(DOOR.top), DOOR.top], [DOOR.back, DOOR.top], [DOOR.back, Y0]];
-        d.part(flatPlate(upperOutline, [doorWindow], (z, y) => V3(sx * cabHalf(y), y, z), V3(sx, 0, 0)), shell);
-        d.part(flatPlate(upperOutline, [doorWindow], (z, y) => onSide(sx, z, y, -T), V3(sx, 0, 0)), lining);
+        // the outer and inner skins of its three parts: flank, side (with the window) and shoulder
+        const skins = [
+          [zy([[DOOR.front, SILL], [DOOR.back, SILL], [DOOR.back, BELT], [DOOR.front, BELT]]), [], (out) => (a, b) => flankPt(sx, -a, b, out)],
+          [zy([[DOOR.front, BELT], [DOOR.back, BELT], [DOOR.back, YS], [doorZ(YS), YS]]), [doorWindow], (out) => (a, b) => onSide(sx, -a, b, out, 'side')],
+          [zy([[doorZ(YS), YS], [DOOR.back, YS], [DOOR.back, ROOF], [doorZ(ROOF), ROOF]]), [], (out) => (a, b) => onSide(sx, -a, b, out, 'shoulder')],
+        ];
+        for (const [outline, holes, at] of skins) {
+          d.part(flatPlate(outline, holes, at(0), V3(sx, 0, 0)), shell);
+          d.part(flatPlate(outline, holes, at(-T), V3(sx, 0, 0)), lining);
+        }
         // thick glass set back in the window, with rubber round it outside and between the skins
-        d.part(cleanUV(flatPlate(doorWindow, [], (z, y) => onSide(sx, z, y, -0.025), V3(sx, 0, 0))), glass);
+        const winAt = (out) => (a, b) => onSide(sx, -a, b, out, 'side');
+        d.part(cleanUV(flatPlate(doorWindow, [], winAt(-0.025), V3(sx, 0, 0))), glass);
         for (let k = 0; k < 4; k++) {
           const p = doorWindow[k], q = doorWindow[(k + 1) % 4];
-          d.strut(onSide(sx, ...p), onSide(sx, ...q), 0.022, rubber);
-          d.strut(onSide(sx, ...p, -T / 2), onSide(sx, ...q, -T / 2), T / 2 - 0.005, rubber);
+          d.strut(winAt(0)(...p), winAt(0)(...q), 0.022, rubber);
+          d.strut(winAt(-T / 2)(...p), winAt(-T / 2)(...q), T / 2 - 0.005, rubber);
         }
-        // the seal round the door's edge, filling the gap between the two skins
-        const lowEdge = (z, y) => V3(sx * (HULL_HALF - T / 2), y, z);
-        const highEdge = (z, y) => onSide(sx, z, y, -T / 2);
-        for (const [p, q] of [
-          [lowEdge(DOOR.front, DOOR.sill), lowEdge(DOOR.front, 1.19)], [lowEdge(DOOR.front, DOOR.sill), lowEdge(DOOR.back, DOOR.sill)],
-          [lowEdge(DOOR.back, DOOR.sill), lowEdge(DOOR.back, 1.19)], [highEdge(doorZ(1.2), 1.2), highEdge(doorZ(DOOR.top), DOOR.top)],
-          [highEdge(doorZ(DOOR.top), DOOR.top), highEdge(DOOR.back, DOOR.top)], [highEdge(DOOR.back, DOOR.top), highEdge(DOOR.back, 1.2)],
-        ]) d.strut(p, q, T / 2 - 0.005, rubber);
-        // outside: the dark seam all round, its piece of the welded edge along the window line, and the handle
-        const hullSide = (z, y) => V3(sx * (HULL_HALF + 0.003), y, z);
-        const cabSide = (z, y) => onSide(sx, z, y, 0.003);
-        for (const [p, q] of [
-          [hullSide(DOOR.front, DOOR.sill), hullSide(DOOR.front, 1.19)], [hullSide(DOOR.front, DOOR.sill), hullSide(DOOR.back, DOOR.sill)],
-          [hullSide(DOOR.back, DOOR.sill), hullSide(DOOR.back, 1.19)], [cabSide(doorZ(1.2), 1.2), cabSide(doorZ(DOOR.top), DOOR.top)],
-          [cabSide(doorZ(DOOR.top), DOOR.top), cabSide(DOOR.back, DOOR.top)], [cabSide(DOOR.back, DOOR.top), cabSide(DOOR.back, 1.2)],
-        ]) d.strut(p, q, 0.008, plastic);
-        d.strut(V3(sx * cabHalf(1.2), 1.2, doorZ(1.2)), V3(sx * cabHalf(1.2), 1.2, DOOR.back), 0.016, edge);
-        d.part(new THREE.BoxGeometry(0.035, 0.045, 0.17), trim, sx * 1.1, 1.08, -0.14);
-        // inside: an armrest and the pull handle
-        d.part(new THREE.BoxGeometry(0.09, 0.06, 0.42), plastic, sx * (HULL_HALF - T - 0.045), 1.2, -0.42);
-        d.part(new THREE.BoxGeometry(0.03, 0.03, 0.14), trim, sx * (cabHalf(1.36) - T - 0.02), 1.36, -0.62);
+        // the seal between the skins all round its edge, and the dark seam outside
+        const seal = rim(sx, -T / 2), seam = rim(sx, 0.003);
+        for (let k = 0; k < seal.length - 1; k++) {
+          d.strut(seal[k], seal[k + 1], T / 2 - 0.005, rubber);
+          d.strut(seam[k], seam[k + 1], 0.008, plastic);
+        }
+        // its pieces of the welded creases and of the red pinstripe
+        d.strut(onSide(sx, DOOR.front, BELT), onSide(sx, DOOR.back, BELT), 0.016, edge);
+        d.strut(onSide(sx, doorZ(YS), YS), onSide(sx, DOOR.back, YS), 0.016, edge);
+        d.strut(flankPt(sx, DOOR.front, BELT - 0.03, 0.004), flankPt(sx, DOOR.back, BELT - 0.03, 0.004), 0.007, stripe);
+        // the handle outside; inside, an armrest, and a grab bar along the bottom to pull it down by
+        d.part(new THREE.BoxGeometry(0.035, 0.045, 0.17), trim, sx * (flankX(1.04) + 0.02), 1.04, 0.1);
+        d.part(new THREE.BoxGeometry(0.09, 0.06, 0.42), plastic, sx * (flankX(1.14) - T - 0.045), 1.14, -0.32);
+        d.part(new THREE.BoxGeometry(0.03, 0.03, 0.42), trim, sx * (flankX(0.9) - T - 0.025), 0.9, -0.38);
+        // the gas strut that holds the driver's door up: from the A-pillar to the top of the door. It's drawn
+        // and stretched every frame (see updateCarModel), because one end moves with the door.
+        if (sx < 0) {
+          const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1, 8).translate(0, 0.5, 0), chrome);
+          const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.26, 10).translate(0, 0.13, 0), trim);
+          body.add(rod, sleeve);
+          doorStrut = { rod, sleeve, base: onSide(sx, -0.81, 1.45, -0.09, 'side'), tip: onSide(sx, doorZ(1.95) + 0.06, 1.95, -T - 0.02, 'shoulder') };
+        }
         d.finish();
         doors[sx] = hinge;
 
-        // the opening in the body: a rubber seal round its edge, and the two hinges
-        const frame = (z, y) => onSide(sx, z, y, -T / 2);
-        strut(frame(doorZ(1.2), 1.2), frame(doorZ(DOOR.top), DOOR.top), 0.02, rubber);
-        strut(frame(doorZ(DOOR.top), DOOR.top), frame(DOOR.back, DOOR.top), 0.02, rubber);
-        strut(frame(DOOR.back, DOOR.top), frame(DOOR.back, 1.2), 0.02, rubber);
-        for (const y of [0.86, 1.1]) part(new THREE.CylinderGeometry(0.022, 0.022, 0.12, 10), trim, sx * DOOR.hingeX, y, DOOR.hingeZ);
-        // wing mirror on a steel arm off the front of the cabin
-        strut(onSide(sx, -0.98, 1.42), V3(sx * 1.24, 1.47, -1.0), 0.02, trim);
-        part(new THREE.BoxGeometry(0.22, 0.24, 0.08), plastic, sx * 1.33, 1.5, -1.0);
-        part(new THREE.BoxGeometry(0.18, 0.2, 0.01), chrome, sx * 1.33, 1.5, -0.955);
-        // lettering on the back half of each side, tilted with the plate
-        const lettering = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 0.43), decal);
-        lettering.position.copy(onSide(sx, 1.08, 1.5, 0.006));
-        lettering.rotation.set(0, sx * Math.PI / 2, sx * TILT, 'ZYX');
+        // the opening in the body: a rubber seal round it, and the two hinges on the edge of the roof
+        line(rim(sx, -T / 2 - 0.012), 0.02, rubber);
+        for (const z of [-0.2, 0.15]) {
+          part(new THREE.CylinderGeometry(0.024, 0.024, 0.14, 10).rotateX(Math.PI / 2), trim, sx * ROOF_HALF, ROOF + 0.012, z);
+          part(new THREE.BoxGeometry(0.1, 0.01, 0.12), trim, sx * (ROOF_HALF - 0.055), ROOF + 0.006, z);
+        }
+        // wing mirror on a steel arm off the A-pillar
+        strut(onSide(sx, -1.0, 1.3), V3(sx * 1.26, 1.42, -1.04), 0.02, trim);
+        part(new THREE.BoxGeometry(0.22, 0.24, 0.08), plastic, sx * 1.35, 1.45, -1.04);
+        part(new THREE.BoxGeometry(0.18, 0.2, 0.01), chrome, sx * 1.35, 1.45, -0.995);
+        // lettering on the flank behind the door, tilted with the plate
+        const lettering = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), decal);
+        lettering.position.copy(flankPt(sx, 1.45, 0.93, 0.006));
+        lettering.rotation.set(0, sx * Math.PI / 2, sx * FLANK_TILT, 'ZYX');
         body.add(lettering);
       }
 
-      // ---- Nose: LED headlights behind guard bars in the steep lower plate, vents in the long upper one ----
-      const lowerNose = (x, t, out = 0) => V3(x, 0.64 + 0.38 * t + 0.565 * out, -2.9 + 0.26 * t - 0.825 * out);   // t: 0 at the chin, 1 at the top
-      const upperNose = (x, z, out = 0) => V3(x, 1.02 + (z + 2.64) * 0.1486 + out, z);
-      for (const sx of [-1, 1]) {
-        const x = sx * 0.6;
-        put(new THREE.BoxGeometry(0.42, 0.16, 0.05), plastic, lowerNose(x, 0.5, 0.015), 0.6);
-        put(new THREE.BoxGeometry(0.36, 0.09, 0.012), headlightMaterial, lowerNose(x, 0.54, 0.045), 0.6);
-        put(new THREE.BoxGeometry(0.36, 0.02, 0.012), drlMaterial, lowerNose(x, 0.37, 0.045), 0.6);
-        put(new THREE.BoxGeometry(0.12, 0.05, 0.012), indicatorMaterial, lowerNose(sx * 0.93, 0.5, 0.008), 0.6);
-        for (const dx of [-0.13, 0, 0.13]) strut(lowerNose(x + dx, 0.28, 0.09), lowerNose(x + dx, 0.72, 0.09), 0.009, trim);   // guard bars
-        for (const t of [0.28, 0.72]) strut(lowerNose(x - 0.2, t, 0.09), lowerNose(x + 0.2, t, 0.09), 0.009, trim);
-        // louvred vent in the upper plate
-        put(new THREE.BoxGeometry(0.56, 0.012, 0.42), plastic, upperNose(sx * 0.42, -2.05, 0.004), -0.1475);
-        for (let k = 0; k < 6; k++) put(new THREE.BoxGeometry(0.54, 0.02, 0.025), trim, upperNose(sx * 0.42, -2.22 + k * 0.068, 0.014), -0.1475);
-      }
-      for (let x = -0.9; x < 0.95; x += 0.15) put(bolt(), edge, lowerNose(x, 0.92, 0.004), -0.97);   // bolts along the top of the lower plate
-      // heavy steel bumper across the chin, with recovery shackles and the winch fairlead
-      part(new THREE.BoxGeometry(1.96, 0.16, 0.16), trim, 0, 0.6, -2.86);
-      for (const sx of [-1, 1]) part(new THREE.TorusGeometry(0.045, 0.014, 8, 16), orange, sx * 0.5, 0.5, -2.96, 0, Math.PI / 2);
-      part(new THREE.BoxGeometry(0.22, 0.08, 0.02), steel, 0, 0.6, -2.945);
-      part(new THREE.TorusGeometry(0.035, 0.012, 8, 14, Math.PI * 1.5), orange, 0, 0.53, -2.955, 0, Math.PI / 2);
-
       // ---- Back: tail lights, a steel bumper with a tow hitch, number plate, and a ladder up to the roof ----
       for (const sx of [-1, 1]) {
-        part(new THREE.BoxGeometry(0.24, 0.36, 0.03), plastic, sx * 0.8, 1.0, 2.73);
-        part(new THREE.BoxGeometry(0.2, 0.15, 0.012), taillightMaterial, sx * 0.8, 1.07, 2.748);
-        part(new THREE.BoxGeometry(0.2, 0.07, 0.012), reverseMaterial, sx * 0.8, 0.94, 2.748);
-        part(new THREE.BoxGeometry(0.2, 0.05, 0.012), indicatorMaterial, sx * 0.8, 0.865, 2.748);
+        part(new THREE.BoxGeometry(0.24, 0.36, 0.03), plastic, sx * 0.8, 1.0, 2.715);
+        part(new THREE.BoxGeometry(0.2, 0.15, 0.012), taillightMaterial, sx * 0.8, 1.07, 2.733);
+        part(new THREE.BoxGeometry(0.2, 0.07, 0.012), reverseMaterial, sx * 0.8, 0.94, 2.733);
+        part(new THREE.BoxGeometry(0.2, 0.05, 0.012), indicatorMaterial, sx * 0.8, 0.865, 2.733);
       }
       part(new THREE.BoxGeometry(1.96, 0.18, 0.2), trim, 0, 0.6, 2.8);
       part(new THREE.BoxGeometry(0.09, 0.09, 0.3), trim, 0, 0.47, 2.95);
       part(new THREE.CylinderGeometry(0.012, 0.012, 0.05, 8), chrome, 0, 0.535, 3.06);
       part(new THREE.SphereGeometry(0.03, 12, 8), chrome, 0, 0.57, 3.06);
+      strut(V3(-W, SK1, TAIL + 0.004), V3(W, SK1, TAIL + 0.004), 0.014, edge);
       const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.125), new THREE.MeshStandardMaterial({ map: createPlateTexture(), roughness: 0.5 }));
-      plate.position.set(-0.42, 0.9, 2.726);
+      plate.position.set(-0.42, 0.9, 2.712);
       body.add(plate);
       for (const x of [0.25, 0.55]) {
         const a = V3(x, 0.7, 2.83), b = V3(x, 1.64, 2.8), c = V3(x, 2.12, 2.35);
         strut(a, b, 0.017, trim);
         strut(b, c, 0.017, trim);
-        strut(V3(x, 0.92, 2.72), V3(x, 0.92, 2.82), 0.012, trim);           // standoffs
+        strut(V3(x, 0.92, 2.7), V3(x, 0.92, 2.82), 0.012, trim);           // standoffs
         strut(V3(x, 1.45, 2.69), V3(x, 1.45, 2.81), 0.012, trim);
         strut(V3(x, 2.03, 2.28), V3(x, 2.1, 2.36), 0.012, trim);
       }
@@ -4400,7 +4485,7 @@
       }
       for (const t of [0.35, 0.7]) strut(V3(0.25, 1.64 + 0.48 * t, 2.8 - 0.45 * t), V3(0.55, 1.64 + 0.48 * t, 2.8 - 0.45 * t), 0.013, trim);
 
-      // ---- Wheel wells, chassis and axles, so you can't see through the wheel openings ----
+      // ---- Wheel wells, chassis and axles, behind the skirts ----
       for (const z of [-1.5, 1.5]) {
         part(new THREE.BoxGeometry(1.44, 0.42, 1.0), plastic, 0, 0.78, z);
         part(new THREE.CylinderGeometry(0.05, 0.05, 1.7, 10), trim, 0, 0.43, z, 0, 0, Math.PI / 2);   // axle
@@ -4409,51 +4494,22 @@
       }
       for (const sx of [-1, 1]) part(new THREE.BoxGeometry(0.1, 0.12, 4.5), trim, sx * 0.48, 0.48, 0);   // frame rails
       part(new THREE.BoxGeometry(1.2, 0.04, 0.8), armour, 0, 0.45, -2.05, 0.18);                         // skid plate
-      for (const sx of [-1, 1]) part(new THREE.BoxGeometry(0.3, 0.32, 0.012), rubber, sx * 0.88, 0.32, 2.13);   // mud flaps
 
-      // ---- Lower side panels with the spike ports ----
-      // A steel panel runs along each side between the wheels with two rectangular ports in it. Behind each
-      // port is a bay holding one of the ground anchors (see below), which slides out through it.
-      const uvAlongZ = (geometry) => {           // texture position in metres, like the hull sides, so the mud lines up
-        const p = geometry.getAttribute('position'), uv = geometry.getAttribute('uv');
-        for (let i = 0; i < uv.count; i++) uv.setXY(i, -p.getZ(i), p.getY(i));
-        return geometry;
-      };
-      const uvAlongX = (geometry) => {
-        const p = geometry.getAttribute('position'), uv = geometry.getAttribute('uv');
-        for (let i = 0; i < uv.count; i++) uv.setXY(i, p.getX(i), p.getY(i));
-        return geometry;
-      };
-      const { ports, portHalf, portY0, portY1 } = SPIKE;
-      for (const sx of [-1, 1]) {
-        const panel = (z0, z1, y0, y1) => part(uvAlongZ(new THREE.BoxGeometry(0.03, y1 - y0, z1 - z0).translate(sx * 1.1, (y0 + y1) / 2, (z0 + z1) / 2)), shell);
-        panel(-0.96, 0.96, 0.16, portY0);           // below the ports
-        panel(-0.96, 0.96, portY1, 0.72);           // above them
-        const edges = [-0.96, ...ports.flatMap((z) => [z - portHalf, z + portHalf]), 0.96];
-        for (let k = 0; k < edges.length; k += 2) panel(edges[k], edges[k + 1], portY0, portY1);   // beside them
-        for (const z of ports) {
-          // a steel frame round the opening, and the bay behind it
-          const x = sx * 1.118, z0 = z - portHalf, z1 = z + portHalf;
-          const corners = [V3(x, portY0, z0), V3(x, portY0, z1), V3(x, portY1, z1), V3(x, portY1, z0)];
-          for (let k = 0; k < 4; k++) strut(corners[k], corners[(k + 1) % 4], 0.014, edge);
-          const bayY = (portY0 + portY1) / 2, bayH = portY1 - portY0;
-          part(new THREE.BoxGeometry(0.02, bayH, portHalf * 2), plastic, sx * 0.78, bayY, z);                     // back wall
-          for (const y of [portY0, portY1]) part(new THREE.BoxGeometry(0.31, 0.02, portHalf * 2), plastic, sx * 0.935, y, z);   // floor and ceiling
-          for (const dz of [-portHalf, portHalf]) part(new THREE.BoxGeometry(0.31, bayH, 0.02), plastic, sx * 0.935, bayY, z + dz);   // sides
-        }
-      }
-
-      // ---- Skirts: rubber seals behind the side panels, and steel plates front and back. When the anchors
-      // go down they drop onto the ground, so the wind can't get under the vehicle and lift it ----
+      // ---- Rubber flaps along the bottom of the skirts. When the anchors go down they drop onto the ground,
+      // so the wind can't get under the vehicle and lift it ----
       const skirts = new THREE.Group();
       body.add(skirts);
       const skirtParts = createPartCollector(skirts);
-      for (const sx of [-1, 1]) skirtParts.part(new THREE.BoxGeometry(0.02, 0.2, 1.9), rubber, sx * 1.075, 0.2, 0);
-      for (const z of [-2.72, 2.64]) {
-        skirtParts.part(uvAlongX(new THREE.BoxGeometry(1.9, 0.54, 0.03).translate(0, 0.41, z)), shell);
-        skirtParts.part(new THREE.BoxGeometry(1.88, 0.09, 0.02), rubber, 0, 0.125, z);
+      const flap = (from, to) => {
+        const dx = to.x - from.x, dz = to.z - from.z;
+        skirtParts.part(new THREE.BoxGeometry(Math.hypot(dx, dz), 0.1, 0.02), rubber, (from.x + to.x) / 2, SK0 - 0.04, (from.z + to.z) / 2, 0, -Math.atan2(dz, dx), 0);
+      };
+      for (const sx of [-1, 1]) {
+        flap(V3(sx * (W - 0.012), 0, NOSE), V3(sx * (W - 0.012), 0, TAIL));
+        flap(V3(sx * 0.98, 0, damZ(SK0) + 0.012), V3(sx * (W - 0.012), 0, NOSE));
       }
-      skirtParts.finish();
+      flap(V3(-0.98, 0, damZ(SK0) + 0.012), V3(0.98, 0, damZ(SK0) + 0.012));
+      flap(V3(-W, 0, TAIL - 0.012), V3(W, 0, TAIL - 0.012));
       skirtParts.finish();
 
       // ---- Ground anchors: four hydraulic spikes, two behind the ports in each side panel ----
@@ -4544,9 +4600,9 @@
       for (const x of [0.6, 0.35]) part(new THREE.CylinderGeometry(0.06, 0.07, 0.025, 16), plastic, x, ROOF + 0.012, 1.45);   // GPS pucks
       part(new THREE.CylinderGeometry(0.1, 0.12, 0.07, 18), plastic, 0, ROOF + 0.035, 2.15);              // 360° camera
       part(new THREE.SphereGeometry(0.1, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), glass, 0, ROOF + 0.07, 2.15);
-      part(new THREE.CylinderGeometry(0.006, 0.01, 0.9, 6), trim, 0.72, ROOF + 0.45, 2.2);               // whip antenna
+      part(new THREE.CylinderGeometry(0.006, 0.01, 0.9, 6), trim, 0.6, ROOF + 0.45, 2.2);                // whip antenna
       const amberLights = [];
-      for (const [x, z] of [[-0.74, -0.3], [0.74, -0.3], [-0.74, 2.16], [0.74, 2.16]]) {
+      for (const [x, z] of [[-0.6, -0.3], [0.6, -0.3], [-0.6, 2.16], [0.6, 2.16]]) {
         const material = new THREE.MeshStandardMaterial({ color: 0x5a3200, emissive: 0xffa000, emissiveIntensity: 0, roughness: 0.3 });
         const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.09, 16), material);
         beacon.position.set(x, ROOF + 0.045, z);
@@ -4555,8 +4611,10 @@
       }
       // Mesonet mast: the instruments a mobile weather station carries, held up out of the vehicle's own wind
       const MAST_Z = 1.95;
-      part(new THREE.CylinderGeometry(0.025, 0.03, 1.05, 10), steel, 0.3, ROOF + 0.525, MAST_Z);
-      part(new THREE.CylinderGeometry(0.018, 0.018, 0.95, 8), steel, 0.3, ROOF + 1.1, MAST_Z, 0, 0, Math.PI / 2);   // cross-arm
+      const mastPaint = new THREE.MeshStandardMaterial({ color: 0xe0aa12, roughness: 0.45, metalness: 0.35, envMap });   // yellow, to be seen
+      reflectiveMaterials.push(mastPaint);
+      part(new THREE.CylinderGeometry(0.025, 0.03, 1.05, 10), mastPaint, 0.3, ROOF + 0.525, MAST_Z);
+      part(new THREE.CylinderGeometry(0.018, 0.018, 0.95, 8), mastPaint, 0.3, ROOF + 1.1, MAST_Z, 0, 0, Math.PI / 2);   // cross-arm
       part(new THREE.CylinderGeometry(0.045, 0.045, 0.42, 16), new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: 0.5 }), 0.3, ROOF + 1.0, MAST_Z - 0.15, Math.PI / 2);   // aspirated temperature shield
       part(new THREE.BoxGeometry(0.16, 0.12, 0.08), plastic, 0.3, ROOF + 0.42, MAST_Z);                   // data logger
       const anemometer = new THREE.Group();      // three cups that spin faster the harder the wind blows
@@ -4694,7 +4752,7 @@
         wheels.push({ pivot, spin, front: z < 0, x, z });
       }
 
-      return { root, body, wheels, anchors, skirts, steeringWheel, anemometer, vane, propeller, antenna, speedNeedle, driverDoor: doors[-1],
+      return { root, body, wheels, anchors, skirts, steeringWheel, anemometer, vane, propeller, antenna, speedNeedle, driverDoor: doors[-1], doorStrut,
                turretLift, turretHead, hatch, turretBase, headlightMaterial, drlMaterial, taillightMaterial, reverseMaterial, amberLights };
     }
 
@@ -4703,7 +4761,7 @@
       wheelRadius: 0.43, wheelBase: 3.0,
       maxSpeed: 32, maxReverse: 8,     // m/s (32 m/s = 115 km/h)
       accel: 7, brake: 15,             // m/s²
-      halfWidth: 1.1, halfLength: 2.8,
+      halfWidth: 1.18, halfLength: 2.8,
     };
     const car = {
       position: new THREE.Vector3(),   // ground point under the middle of the SUV
@@ -6033,6 +6091,7 @@
     const _anchorPoint = new THREE.Vector3(), _soilColor = new THREE.Color();
     const _carNormal = new THREE.Vector3(), _carForward = new THREE.Vector3(), _carRight = new THREE.Vector3();
     const _carMatrix = new THREE.Matrix4(), _carQuat = new THREE.Quaternion(), _tumbleQuat = new THREE.Quaternion();
+    const _strutTip = new THREE.Vector3(), _strutDir = new THREE.Vector3(), _zAxis = new THREE.Vector3(0, 0, 1);
     function updateCarModel(dt, kmh) {
       const fx = -Math.sin(car.heading), fz = -Math.cos(car.heading);
       const rx = Math.cos(car.heading), rz = -Math.sin(car.heading);
@@ -6069,10 +6128,20 @@
       car.wheelTurn -= (car.speed / CAR.wheelRadius) * dt;
       for (const wheel of suv.wheels) {
         wheel.spin.rotation.x = car.wheelTurn;
-        wheel.pivot.rotation.y = wheel.front ? car.steer : 0;
+        wheel.pivot.rotation.y = wheel.front ? clamp(car.steer, -0.34, 0.34) : 0;   // (any further and they'd poke through the skirts)
       }
       suv.steeringWheel.rotation.z = car.steer * 5;
-      suv.driverDoor.rotation.y = -car.door * DOOR.swing;          // the driver's door swings out to the left
+      // The driver's gull-wing door lifts up and out on its hinge along the roof, and its gas strut stretches after it
+      const door = suv.driverDoor, strut = suv.doorStrut;
+      door.rotation.z = -car.door * DOOR.swing;
+      _strutTip.copy(strut.tip).sub(door.position).applyAxisAngle(_zAxis, door.rotation.z).add(door.position);
+      _strutDir.subVectors(_strutTip, strut.base);
+      const strutLength = _strutDir.length();
+      strut.rod.position.copy(strut.base);
+      strut.rod.quaternion.setFromUnitVectors(UP, _strutDir.divideScalar(strutLength));
+      strut.rod.scale.y = strutLength;
+      strut.sleeve.position.copy(strut.base);
+      strut.sleeve.quaternion.copy(strut.rod.quaternion);
 
       // Anchors: first the striped beams slide the spikes out through their ports, then each hydraulic motor
       // screws its drill bit down on a telescopic shaft into the soil, throwing up dirt, and a mound of soil
@@ -6489,14 +6558,14 @@
     // vehicle, written in its own coordinates, so you see the whole thing from your own eyes.
     // =====================================================================
     const BOARDING = {
-      car: {                                  // the driver's door, on the left
-        box: [1.95, -3.4, 3.4],               // a rectangle to walk round the SUV by: half width, front, back
-        stand: [-1.75, 0.3],                  // where you stand beside the open door (x, z)
-        handle: [-1.1, 1.1, -0.2],            // what you look at as you reach for the door...
-        peek: [-0.5, 1.3, -0.4],              // ...and into the cabin once it's open
-        step: [-1.0, 1.58, -0.22], stepLook: [-0.3, 1.45, -1.4],   // halfway in, ducking under the roof
-        seat: [-0.42, 1.62, -0.05], seatLook: [-1.55, 1.3, -0.5],  // in the seat, watching the door shut
-        watch: [-3.4, 2.4, 1.9],              // with the chase camera: it steps back to watch the door shut
+      car: {                                  // the driver's gull-wing door, on the left
+        box: [2.0, -3.4, 3.4],                // a rectangle to walk round the SUV by: half width, front, back
+        stand: [-1.85, -0.3],                 // where you stand beside the door as it lifts over you (x, z)
+        handle: [-1.15, 1.04, 0.1],           // what you look at as you reach for the handle...
+        peek: [-0.5, 1.35, -0.45],            // ...and into the cabin once it's up
+        step: [-1.0, 1.6, -0.35], stepLook: [-0.3, 1.45, -1.4],    // halfway in, stepping over the sill
+        seat: [-0.42, 1.62, -0.05], seatLook: [-1.5, 1.85, -0.4],  // in the seat, watching the door come down
+        watch: [-4.9, 2.1, 2.3], watchLook: [-0.9, 1.75, -0.4],   // with the chase camera: it steps back to watch the door come down
         outLook: [-2.8, 1.5, 0.3],            // looking out on the way out
         swing: DOOR.swing,
       },
@@ -6594,8 +6663,8 @@
           local(arrive + 1.55, spec.seat, spec.seatLook);
           b.door = { open: [arrive - 0.15, arrive + 0.4], close: [arrive + 1.05, arrive + 1.35] };
         } else {                              // the chase camera steps back to watch the door shut behind you
-          local(arrive + 0.95, spec.watch, spec.handle);
-          local(arrive + 1.55, spec.watch, spec.handle);
+          local(arrive + 0.95, spec.watch, spec.watchLook || spec.handle);
+          local(arrive + 1.55, spec.watch, spec.watchLook || spec.handle);
           b.door = { open: [arrive - 0.15, arrive + 0.4], close: [arrive + 0.95, arrive + 1.25] };
         }
         keys.push({ t: arrive + 2.0, at: 'end' });
