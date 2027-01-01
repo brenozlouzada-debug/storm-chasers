@@ -473,6 +473,16 @@
     const SUV_START = { x: 21, z: 84, heading: 0.55 };   // the storm-chaser SUV is parked next to you
     const HELIPAD = { x: 36, z: 88, half: 7, heading: 0.6 };   // the helicopter's pad, a little way behind you
     const SIREN = { x: -8, z: 64, height: 13, start: 0.5, stop: 150, turn: 11 };   // the tornado siren (section 9b); turn = seconds per revolution
+    // Cars left parked around the farm (section 16c), most of them right beside the tornado's path.
+    // heading: the way the car faces, like your own heading (0 = toward -z)
+    const PARKED_CARS = [
+      { kind: 'crossover', x: 99, z: 51.5, heading: 2.1 },      // out east: the first one the tornado reaches
+      { kind: 'sedan', x: 47, z: 58.2, heading: 1.3 },
+      { kind: 'pickup', x: 27.5, z: 63.5, heading: 0.4 },
+      { kind: 'hatchback', x: 14.8, z: 67.7, heading: 1.29 },   // pulled over beside the farm track, right in front of you
+      { kind: 'minivan', x: -43, z: 42.2, heading: -1.75 },     // by the storm shelter
+      { kind: 'farmTruck', x: -31.5, z: 45.5, heading: 2.6 },
+    ];
 
     // The Enhanced Fujita (EF) scale: how strong a tornado's winds are (3-second gusts)
     const EF_SCALE = [
@@ -782,6 +792,18 @@
       }
       // Rainwater pooling in the field's dips: x = how much water stands here (0..1), y = the soaked, muddy rim round
       // it. uPuddles (0..1) grows the longer it rains, so the puddles start in the lowest spots and spread.
+      uniform vec4 uParked[${PARKED_CARS.length}];
+      // Is p under one of the parked cars (section 16c)? pad = a margin round it
+      bool underParkedCar(vec2 p, float pad) {
+        for (int k = 0; k < ${PARKED_CARS.length}; k++) {
+          vec4 pc = uParked[k];
+          vec2 d = p - pc.xy;
+          if (pc.w <= 0.0 || dot(d, d) > 40.0) continue;
+          float c = cos(pc.z), s = sin(pc.z);
+          if (abs(d.x * c - d.y * s) < 0.95 + pad && abs(d.x * s + d.y * c) < pc.w + pad) return true;
+        }
+        return false;
+      }
       uniform float uPuddles;
       vec2 rainPuddle(vec2 p) {
         float dip = -(sin(p.x * 0.17 + 1.3) * sin(p.y * 0.14 + 0.4) * 0.22          // (the terrain's small bumps, upside down)
@@ -839,6 +861,7 @@
       uBunkerDoors: { value: 0 },                          // how far the storm shelter's doors are open (0..1)
       uWet: { value: 0.6 },                                // how soaked the ground is (0..1): darker soil, water in the ruts
       uPuddles: { value: 0.2 },                            // how far the puddles have spread (0..1, see rainPuddle)
+      uParked: { value: PARKED_CARS.map(() => new THREE.Vector4()) },   // parked cars: x, z, heading, half-length (0 = not on the ground)
     };
 
 
@@ -1536,6 +1559,7 @@
             vec2 toCar = rootXZ - uCar.xy;
             vec2 carLocal = vec2(toCar.x * cos(uCar.z) - toCar.y * sin(uCar.z), toCar.x * sin(uCar.z) + toCar.y * cos(uCar.z));
             if (abs(carLocal.x) < 1.0 && abs(carLocal.y) < 2.45) fade = 0.0;
+            if (underParkedCar(rootXZ, 0.0)) fade = 0.0;     // ...or under a parked car
             // ...or on the helipad, or under the helicopter's cabin when it has landed in the field
             if (abs(rootXZ.x - PAD_X) < PAD_HALF + 0.15 && abs(rootXZ.y - PAD_Z) < PAD_HALF + 0.15) fade = 0.0;
             vec2 toHeli = rootXZ - uHeliPose.xy;
@@ -1915,7 +1939,8 @@
       const rnd = makeRandom(4242);
       const spots = [];
       const F = SETTINGS.fieldHalfSize;      // the fence
-      const keepClear = [[SHELTER.x, SHELTER.z, 16], [PLAYER_START.x, PLAYER_START.z, 9], [SUV_START.x, SUV_START.z, 9], [HELIPAD.x, HELIPAD.z, 17], [SIREN.x, SIREN.z, 7]];
+      const keepClear = [[SHELTER.x, SHELTER.z, 16], [PLAYER_START.x, PLAYER_START.z, 9], [SUV_START.x, SUV_START.z, 9], [HELIPAD.x, HELIPAD.z, 17], [SIREN.x, SIREN.z, 7],
+        ...PARKED_CARS.map(({ x, z }) => [x, z, 5.5])];
       const onFenceLine = (x, z) => (Math.abs(Math.abs(x) - F) < 2.5 && Math.abs(z) < F + 3) ||
                                     (Math.abs(Math.abs(z) - F) < 2.5 && Math.abs(x) < F + 3);
       const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());   // bell-curve random
@@ -4072,6 +4097,7 @@
             vec2 toCar = spot - uCarPose.xy;                          // ...under the SUV...
             float c = cos(uCarPose.z), s = sin(uCarPose.z);
             if (abs(toCar.x * c - toCar.y * s) < 1.2 && abs(toCar.x * s + toCar.y * c) < 2.8) show = 0.0;
+            if (underParkedCar(spot, 0.2)) show = 0.0;                // ...under the parked cars...
             vec2 toHeli = spot - uHeliPose.xy;                        // ...or under the helicopter
             float hc = cos(uHeliPose.z), hs = sin(uHeliPose.z);
             if (abs(toHeli.x * hc - toHeli.y * hs) < 1.2 && abs(toHeli.x * hs + toHeli.y * hc + 0.4) < 2.7) show = 0.0;
@@ -6348,6 +6374,903 @@
     const chopper = createHelicopter();
     scene.add(chopper.root);
 
+    // =====================================================================
+    // 16c. PARKED CARS – ordinary cars and pickups left around the farm (see PARKED_CARS). Each body is a skin
+    //      lofted through cross-sections along its length (bumper, hood, windshield, roof, trunk), with glass,
+    //      lights, mirrors and wheels. The tornado's wind slides them, rolls them over, lifts them into the funnel
+    //      and flings them out (a simple rigid body: mass, spin, and bouncing off the ground). Every hard landing
+    //      crumples the body where it hit, the windows shatter, and wheels and bits of trim tear off.
+    // =====================================================================
+    // Sizes in metres. z runs from the front bumper (0) to the back (length); tables are [z, value] points.
+    //   belt = top of the lower body (hood, fenders, trunk), roof = top of the cabin (where there is one),
+    //   bottom = underside, width = half the body's width, axles = where the wheels are,
+    //   windshield / rearGlass / sideGlass = where there's glass, pillars = door pillars between the side windows,
+    //   doors = door seams, bed = an open pickup bed (belt is then its floor), lift = wind (km/h) that starts to
+    //   lift it (it comes right off the ground about 25 km/h above that), tumble = how much the cabin's sides lean in
+    const CAR_KINDS = {
+      sedan: {
+        length: 4.75, mass: 1450, lift: 165, wheelR: 0.33, wheelW: 0.22, axles: [1.05, 3.8], tumble: 0.2, rim: 'alloy',
+        belt: [[0, 0.66], [0.12, 0.8], [0.6, 0.87], [1.45, 0.93], [3.95, 0.98], [4.45, 0.99], [4.75, 0.86]],
+        roof: [[1.45, 0.93], [2.25, 1.43], [3.2, 1.45], [4.0, 0.98]],
+        bottom: [[0, 0.42], [0.35, 0.3], [4.4, 0.3], [4.75, 0.45]],
+        width: [[0, 0.74], [0.4, 0.88], [4.35, 0.9], [4.75, 0.78]],
+        windshield: [1.5, 2.2], rearGlass: [3.25, 3.95], sideGlass: [1.66, 3.6], pillars: [2.62], doors: [1.52, 2.62, 3.62],
+      },
+      hatchback: {
+        length: 4.15, mass: 1200, lift: 160, wheelR: 0.31, wheelW: 0.2, axles: [0.95, 3.5], tumble: 0.2, rim: 'alloy',
+        belt: [[0, 0.64], [0.12, 0.78], [0.55, 0.85], [1.05, 0.9], [3.6, 0.96], [4.15, 0.9]],
+        roof: [[1.05, 0.9], [1.85, 1.45], [3.45, 1.44], [4.08, 0.98]],
+        bottom: [[0, 0.4], [0.3, 0.28], [3.9, 0.28], [4.15, 0.42]],
+        width: [[0, 0.72], [0.4, 0.86], [3.9, 0.87], [4.15, 0.8]],
+        windshield: [1.1, 1.8], rearGlass: [3.5, 4.0], sideGlass: [1.26, 3.62], pillars: [2.36], doors: [1.15, 2.36, 3.52],
+      },
+      minivan: {
+        length: 5.05, mass: 2000, lift: 178, wheelR: 0.34, wheelW: 0.23, axles: [1.0, 4.05], tumble: 0.12, rim: 'alloy',
+        belt: [[0, 0.72], [0.12, 0.86], [0.6, 0.95], [0.95, 1.0], [4.9, 1.02], [5.05, 0.95]],
+        roof: [[0.95, 1.0], [1.85, 1.74], [4.78, 1.76], [5.02, 1.1]],
+        bottom: [[0, 0.42], [0.3, 0.32], [4.75, 0.32], [5.05, 0.45]],
+        width: [[0, 0.82], [0.45, 0.97], [4.7, 0.98], [5.05, 0.9]],
+        windshield: [1.0, 1.8], rearGlass: [4.8, 5.0], sideGlass: [1.2, 4.72], pillars: [2.3, 3.6], doors: [1.1, 2.3, 3.6, 4.72],
+      },
+      pickup: {
+        length: 5.7, mass: 2300, lift: 185, wheelR: 0.4, wheelW: 0.27, axles: [1.2, 4.65], tumble: 0.12, rim: 'dark',
+        belt: [[0, 0.88], [0.12, 1.02], [0.5, 1.1], [1.75, 1.16], [3.42, 1.16], [3.5, 0.94], [5.7, 0.94]],
+        roof: [[1.75, 1.16], [2.45, 1.9], [3.33, 1.92], [3.44, 1.2]],
+        bottom: [[0, 0.55], [0.35, 0.46], [5.4, 0.5], [5.7, 0.62]],
+        width: [[0, 0.88], [0.5, 0.98], [5.5, 0.99], [5.7, 0.96]],
+        windshield: [1.8, 2.4], rearGlass: [3.34, 3.43], sideGlass: [1.98, 3.28], pillars: [2.74], doors: [1.85, 2.74, 3.38],
+        bed: [3.5, 5.66], bedTop: 1.2,
+      },
+      farmTruck: {
+        length: 5.3, mass: 2000, lift: 178, wheelR: 0.38, wheelW: 0.24, axles: [1.15, 4.3], tumble: 0.1, rim: 'steel', old: true,
+        belt: [[0, 0.82], [0.1, 0.98], [0.4, 1.06], [1.6, 1.1], [3.02, 1.1], [3.1, 0.9], [5.3, 0.9]],
+        roof: [[1.6, 1.1], [2.15, 1.8], [2.92, 1.82], [3.04, 1.14]],
+        bottom: [[0, 0.5], [0.3, 0.45], [5.1, 0.47], [5.3, 0.55]],
+        width: [[0, 0.84], [0.45, 0.92], [5.1, 0.93], [5.3, 0.9]],
+        windshield: [1.64, 2.12], rearGlass: [2.93, 3.03], sideGlass: [2.02, 2.9], pillars: [], doors: [1.78, 2.98],
+        bed: [3.1, 5.26], bedTop: 1.12,
+      },
+      crossover: {
+        length: 4.65, mass: 1800, lift: 172, wheelR: 0.36, wheelW: 0.24, axles: [1.1, 3.9], tumble: 0.16, rim: 'alloy',
+        belt: [[0, 0.74], [0.12, 0.88], [0.7, 0.98], [1.25, 1.04], [4.1, 1.08], [4.65, 1.0]],
+        roof: [[1.25, 1.04], [2.0, 1.66], [4.15, 1.66], [4.58, 1.1]],
+        bottom: [[0, 0.44], [0.3, 0.36], [4.4, 0.36], [4.65, 0.48]],
+        width: [[0, 0.8], [0.45, 0.93], [4.4, 0.94], [4.65, 0.86]],
+        windshield: [1.3, 1.95], rearGlass: [4.2, 4.55], sideGlass: [1.48, 4.12], pillars: [2.6, 3.72], doors: [1.4, 2.6, 3.72],
+        rails: true,
+      },
+    };
+    const CAR_PAINT = {
+      sedan: { color: 0xa7acb2, metal: 0.6 },        // silver
+      hatchback: { color: 0x213d2c, metal: 0.5 },    // dark green
+      minivan: { color: 0xe6e6e1, metal: 0.15 },     // white
+      pickup: { color: 0x8f1b16, metal: 0.45 },      // red
+      farmTruck: { color: 0x6a8799, metal: 0.05 },   // faded blue, with rust
+      crossover: { color: 0x17191c, metal: 0.55 },   // black
+    };
+
+    // A value along the car from a [z, value] table, easing smoothly from one point to the next
+    function carProfile(table, z) {
+      if (z <= table[0][0]) return table[0][1];
+      for (let i = 1; i < table.length; i++) {
+        if (z <= table[i][0]) {
+          const [z0, a] = table[i - 1], [z1, b] = table[i];
+          const t = (z - z0) / Math.max(z1 - z0, 1e-6);
+          return a + (b - a) * t * t * (3 - 2 * t);
+        }
+      }
+      return table[table.length - 1][1];
+    }
+    function carRoof(kind, z) {
+      const belt = carProfile(kind.belt, z), roof = kind.roof;
+      if (z <= roof[0][0] || z >= roof[roof.length - 1][0]) return belt;
+      return Math.max(belt, carProfile(roof, z));
+    }
+    // The underside, arched up over each wheel
+    function carBottom(kind, z) {
+      let bottom = carProfile(kind.bottom, z);
+      for (const axle of kind.axles) {
+        const reach = kind.wheelR + 0.08, dz = z - axle;
+        if (Math.abs(dz) < reach) bottom = Math.max(bottom, kind.wheelR + Math.sqrt(reach * reach - dz * dz) - 0.02);
+      }
+      return bottom;
+    }
+    // One cross-section: the right half, as [x, y] points from the middle of the underside round to the middle of
+    // the roof (or hood). Points 7–10 are the cabin's side (glass), 11–13 its roof (windshield or rear glass).
+    function carSection(kind, z) {
+      const b = carBottom(kind, z), t = carProfile(kind.belt, z), r = carRoof(kind, z), w = carProfile(kind.width, z);
+      const side = Math.max(t - b, 0.02), h = r - t;
+      const cab0 = w - 0.07, cab1 = cab0 - kind.tumble * h, edge = Math.min(0.06, h * 0.4), crown = 0.03;
+      return [
+        [0, b], [w * 0.72, b], [w - 0.05, b + Math.min(0.03, side * 0.15)], [w, b + Math.min(0.12, side * 0.3)],
+        [w + 0.012, b + side * 0.5], [w, t - Math.min(0.08, side * 0.25)], [w - 0.035, t - 0.012],
+        [cab0, t], [cab0 + (cab1 - cab0) * 0.55, t + h * 0.55], [cab1, r - edge], [cab1 - edge, r],
+        [cab1 - 0.16 - edge, r + crown * 0.5], [cab1 * 0.5, r + crown * 0.9], [0, r + crown],
+      ];
+    }
+    const LOOP = 27;   // points round each cross-section (13 each side, the middle top and bottom, and a repeat to close it)
+    const loopSide = (j) => (j <= 13 ? j : 26 - j);
+
+    // The body skin, in four materials: 0 = paint, 1 = glass, 2 = underside, 3 = the pickup bed's liner
+    function buildCarBody(kind) {
+      // a cross-section every 10 cm, plus one at every corner of the profile and every edge of the glass
+      const L = kind.length, marks = [L];
+      for (let z = 0; z < L - 0.05; z += 0.1) marks.push(z);
+      for (const table of [kind.belt, kind.roof]) for (const [z] of table) marks.push(z);
+      for (const range of [kind.windshield, kind.rearGlass, kind.sideGlass, kind.bed]) if (range) marks.push(...range);
+      for (const p of kind.pillars) marks.push(p - 0.07, p + 0.07);
+      marks.sort((a, b) => a - b);
+      const zs = marks.filter((z, i) => z >= 0 && z <= L && (i === 0 || z - marks[i - 1] > 0.015));
+      const positions = [], uvs = [];
+      for (const z of zs) {
+        const section = carSection(kind, z);
+        for (let j = 0; j < LOOP; j++) {
+          const [x, y] = section[loopSide(j)];
+          positions.push(j <= 13 ? x : -x, y, z);
+          uvs.push(z / L, j / (LOOP - 1));
+        }
+      }
+      const inRange = (z, range) => range && z > range[0] && z < range[1];
+      const groups = [[], [], [], []];
+      for (let s = 0; s < zs.length - 1; s++) {
+        const z = (zs[s] + zs[s + 1]) / 2;
+        const hasCabin = carRoof(kind, z) - carProfile(kind.belt, z) > 0.15;
+        for (let j = 0; j < LOOP - 1; j++) {
+          const k = Math.min(loopSide(j), loopSide(j + 1));
+          let group = 0;
+          if (k <= 2) group = 2;
+          else if (k === 7 || k === 8) {
+            if (hasCabin && inRange(z, kind.sideGlass) && !kind.pillars.some((p) => Math.abs(z - p) < 0.07)) group = 1;
+          } else if (k >= 11) {
+            if (inRange(z, kind.windshield) || inRange(z, kind.rearGlass)) group = 1;
+            else if (inRange(z, kind.bed)) group = 3;
+          } else if (k >= 9 && inRange(z, kind.bed)) group = 3;
+          const a = s * LOOP + j, b = a + 1, c = a + LOOP, d = c + 1;
+          groups[group].push(a, b, c, b, d, c);
+        }
+      }
+      // Close the nose and the tail with a fan from a point bulging slightly out of the middle
+      for (const [s, out] of [[0, -0.035], [zs.length - 1, 0.035]]) {
+        const section = carSection(kind, zs[s]);
+        const centre = positions.length / 3;
+        positions.push(0, (section[0][1] + section[13][1]) / 2, zs[s] + out);
+        uvs.push(s ? 1 : 0, 0.5);
+        for (let j = 0; j < LOOP - 1; j++) {
+          const a = s * LOOP + j, b = a + 1;
+          if (s) groups[0].push(centre, a, b); else groups[0].push(centre, b, a);
+        }
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geometry.setIndex(groups.flat());
+      let start = 0;
+      groups.forEach((list, material) => {
+        geometry.addGroup(start, list.length, material);
+        start += list.length;
+      });
+      geometry.computeVertexNormals();
+      return geometry;
+    }
+
+    // The paint's details, wrapped round the body (across = along the car, down = round each cross-section):
+    // door seams and handles, black rubber round the side windows, road grime low down, and on the old
+    // farm truck, rust and sun-faded patches
+    function createCarPaintTexture(kind, seed) {
+      const W = 512, H = 256;
+      const [canvas, ctx] = makeCanvas(W, H);
+      const rnd = makeRandom(seed);
+      const X = (z) => (z / kind.length) * W, Y = (j) => (1 - j / (LOOP - 1)) * H;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      const bothSides = (draw) => { draw((j) => Y(j)); draw((j) => Y(LOOP - 1 - j)); };
+      if (kind.old) {
+        for (let i = 0; i < 70; i++) {                         // chalky, sun-faded paint on top
+          ctx.fillStyle = `rgba(235,235,225,${0.05 + rnd() * 0.12})`;
+          ctx.beginPath();
+          ctx.ellipse(rnd() * W, Y(9 + rnd() * 8), 6 + rnd() * 30, 3 + rnd() * 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      // grime thrown up from the road, heaviest behind the wheels
+      bothSides((y) => {
+        const grime = ctx.createLinearGradient(0, y(5), 0, y(1.5));
+        grime.addColorStop(0, 'rgba(70,56,40,0)');
+        grime.addColorStop(1, `rgba(70,56,40,${kind.old ? 0.6 : 0.35})`);
+        ctx.fillStyle = grime;
+        ctx.fillRect(0, Math.min(y(5), y(1.5)), W, Math.abs(y(1.5) - y(5)));
+        for (const axle of kind.axles) {
+          for (let i = 0; i < 40; i++) {
+            ctx.fillStyle = `rgba(60,48,34,${0.05 + rnd() * 0.15})`;
+            ctx.fillRect(X(axle + 0.1 + rnd() * 0.8), y(2 + rnd() * 3), 2 + rnd() * 6, 1 + rnd() * 3);
+          }
+        }
+      });
+      if (kind.old) {                                          // rust round the arches and along the sills
+        bothSides((y) => {
+          for (let i = 0; i < 90; i++) {
+            const near = kind.axles[i % kind.axles.length];
+            const z = rnd() < 0.6 ? near + (rnd() - 0.5) * 1.1 : rnd() * kind.length;
+            ctx.fillStyle = `rgba(${110 + rnd() * 40},${50 + rnd() * 25},${20 + rnd() * 10},${0.25 + rnd() * 0.45})`;
+            ctx.beginPath();
+            ctx.ellipse(X(z), y(2.5 + rnd() * 3.5), 2 + rnd() * 9, 1.5 + rnd() * 5, rnd() * 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+      }
+      // door seams, handles, and the black rubber under the side windows
+      ctx.lineWidth = 2;
+      bothSides((y) => {
+        ctx.strokeStyle = 'rgba(15,15,15,0.75)';
+        for (const seam of kind.doors) {
+          ctx.beginPath();
+          ctx.moveTo(X(seam), y(3.2));
+          ctx.lineTo(X(seam), y(7));
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(25,25,25,0.85)';
+        for (let i = 1; i < kind.doors.length; i++) ctx.fillRect(X(kind.doors[i] - 0.24), Math.min(y(4.7), y(5.0)), 13, Math.abs(y(4.7) - y(5.0)) + 1);
+        ctx.fillStyle = '#121212';
+        ctx.fillRect(X(kind.sideGlass[0] - 0.05), Math.min(y(6.9), y(7.1)), X(kind.sideGlass[1] - kind.sideGlass[0] + 0.1), 3);
+      });
+      // the hood's back edge, and the fuel door
+      ctx.strokeStyle = 'rgba(15,15,15,0.6)';
+      ctx.beginPath();
+      ctx.moveTo(X(kind.windshield[0] - 0.08), Y(9));
+      ctx.lineTo(X(kind.windshield[0] - 0.08), Y(17));
+      ctx.stroke();
+      ctx.strokeRect(X(kind.axles[1] + 0.35), Y(6.3), 12, 10);
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 4;
+      return map;
+    }
+
+    // Safety glass after it shatters: crazed white into thousands of little cubes, with cracks running from each hit
+    function createCrackedGlassTexture() {
+      const [canvas, ctx] = makeCanvas(256, 256);
+      const rnd = makeRandom(71);
+      ctx.fillStyle = '#4c5457';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 2600; i++) {
+        ctx.fillStyle = `rgba(${170 + rnd() * 60},${175 + rnd() * 55},${180 + rnd() * 50},${0.08 + rnd() * 0.22})`;
+        ctx.fillRect(rnd() * 256, rnd() * 256, 2 + rnd() * 3, 2 + rnd() * 3);
+      }
+      ctx.lineWidth = 1;
+      for (let c = 0; c < 9; c++) {
+        const cx = rnd() * 256, cy = rnd() * 256;
+        for (let k = 0; k < 11; k++) {
+          let x = cx, y = cy, a = rnd() * Math.PI * 2;
+          ctx.strokeStyle = `rgba(235,240,242,${0.35 + rnd() * 0.35})`;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          for (let s = 0; s < 8; s++) {
+            a += (rnd() - 0.5) * 0.7;
+            x += Math.cos(a) * 9;
+            y += Math.sin(a) * 9;
+            ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+      const map = new THREE.CanvasTexture(canvas);
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.repeat.set(3, 4);
+      map.colorSpace = THREE.SRGBColorSpace;
+      return map;
+    }
+
+    // Wheel faces: a five-spoke alloy, the same in dark grey, or a painted steel wheel with round holes
+    function createRimTexture(style) {
+      const [canvas, ctx] = makeCanvas(128, 128);
+      const c = 64;
+      const metal = style === 'dark' ? '#3a3d41' : style === 'steel' ? '#d8d4c8' : '#c4c8cc';
+      ctx.fillStyle = '#121212';
+      ctx.fillRect(0, 0, 128, 128);
+      ctx.fillStyle = metal;
+      ctx.beginPath();
+      ctx.arc(c, c, 63, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#151515';
+      if (style === 'steel') {
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(c + Math.cos(a) * 38, c + Math.sin(a) * 38, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(c, c, 52, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        for (let k = 0; k < 5; k++) {                        // the gaps between five spokes
+          const a = (k / 5) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(c + Math.cos(a + 0.2) * 22, c + Math.sin(a + 0.2) * 22);
+          ctx.arc(c, c, 55, a + 0.16, a + Math.PI * 2 / 5 - 0.16);
+          ctx.lineTo(c + Math.cos(a + Math.PI * 2 / 5 - 0.2) * 22, c + Math.sin(a + Math.PI * 2 / 5 - 0.2) * 22);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.fillStyle = style === 'steel' ? '#b9b5aa' : '#8d9196';
+      ctx.beginPath();
+      ctx.arc(c, c, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2a2a2a';
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(c + Math.cos(a) * 9, c + Math.sin(a) * 9, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      return map;
+    }
+
+    const carMaterials = (() => {
+      const envMap = vehicleReflections;
+      const m = {
+        glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1115, roughness: 0.05, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.03, envMap }),
+        broken: new THREE.MeshStandardMaterial({ map: createCrackedGlassTexture(), roughness: 0.45, metalness: 0.2, envMap }),
+        under: new THREE.MeshStandardMaterial({ color: 0x151516, roughness: 0.9, side: THREE.DoubleSide }),
+        liner: new THREE.MeshStandardMaterial({ color: 0x3a3b3d, roughness: 0.8, side: THREE.DoubleSide }),   // ribbed plastic bed liner
+        rubber: new THREE.MeshStandardMaterial({ color: 0x131313, roughness: 0.9, side: THREE.DoubleSide }),
+        plastic: new THREE.MeshStandardMaterial({ color: 0x1c1d1f, roughness: 0.65, metalness: 0.1, envMap }),
+        chrome: new THREE.MeshStandardMaterial({ color: 0xe2e5e8, roughness: 0.1, metalness: 1, envMap }),
+        headlight: new THREE.MeshStandardMaterial({ color: 0xdfe5e8, roughness: 0.06, metalness: 0.7, envMap }),
+        taillight: new THREE.MeshStandardMaterial({ color: 0x6e0b0b, emissive: 0x1a0000, roughness: 0.2, metalness: 0.2, envMap }),
+        amber: new THREE.MeshStandardMaterial({ color: 0xb8701c, roughness: 0.25, metalness: 0.2, envMap }),
+        plate: new THREE.MeshStandardMaterial({ color: 0xe4e2d8, roughness: 0.5 }),
+        rims: {},
+      };
+      m.glass.userData.envBase = 1.6;
+      for (const style of ['alloy', 'dark', 'steel']) {
+        m.rims[style] = new THREE.MeshStandardMaterial({ map: createRimTexture(style), roughness: style === 'steel' ? 0.5 : 0.28, metalness: style === 'steel' ? 0.3 : 0.85, envMap });
+      }
+      reflectiveMaterials.push(m.glass, m.broken, m.plastic, m.chrome, m.headlight, m.taillight, m.amber, ...Object.values(m.rims));
+      return m;
+    })();
+
+    // A wheel (tyre and rim), its axle along x, the rim's face toward +x
+    function buildCarWheel(kind) {
+      const R = kind.wheelR, W = kind.wheelW, rimR = R * 0.64;
+      const wheel = new THREE.Group();
+      const profile = [[rimR, -W / 2], [R - 0.04, -W / 2], [R - 0.01, -W / 2 + 0.03], [R, -W / 2 + 0.07],
+                       [R, W / 2 - 0.07], [R - 0.01, W / 2 - 0.03], [R - 0.04, W / 2], [rimR, W / 2]];
+      wheel.add(new THREE.Mesh(new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), 26).rotateZ(Math.PI / 2), carMaterials.rubber));
+      const face = new THREE.Mesh(new THREE.CircleGeometry(rimR, 24).rotateY(Math.PI / 2).translate(W / 2 - 0.03, 0, 0), carMaterials.rims[kind.rim]);
+      wheel.add(face);
+      wheel.add(new THREE.Mesh(new THREE.CircleGeometry(rimR, 16).rotateY(-Math.PI / 2).translate(-W / 2 + 0.03, 0, 0), carMaterials.under));
+      return wheel;
+    }
+
+    // Build one parked car. Its group's origin is the middle of its bounding box; the body inside is lifted and
+    // shifted so the model's own numbers (y up from the ground, z back from the front bumper) still work.
+    function createParkedCar(spot, index) {
+      const kind = CAR_KINDS[spot.kind], L = kind.length;
+      const paint = new THREE.MeshPhysicalMaterial({
+        color: CAR_PAINT[spot.kind].color, map: createCarPaintTexture(kind, 300 + index), metalness: CAR_PAINT[spot.kind].metal,
+        roughness: kind.old ? 0.6 : 0.32, clearcoat: kind.old ? 0.1 : 1, clearcoatRoughness: 0.08, envMap: vehicleReflections,
+      });
+      reflectiveMaterials.push(paint);
+      const top = Math.max(...kind.roof.map(([, r]) => r)) + 0.03;
+      const half = new THREE.Vector3(Math.max(...kind.width.map(([, w]) => w)) + 0.02, top / 2, L / 2);
+      const group = new THREE.Group();
+      const shell = new THREE.Group();
+      shell.position.set(0, -half.y, -L / 2);
+      group.add(shell);
+
+      const body = new THREE.Mesh(buildCarBody(kind), [paint, carMaterials.glass, carMaterials.under, carMaterials.liner]);
+      shell.add(body);
+      const P = createPartCollector(shell);
+      const at = (table, z) => carProfile(table, z);
+      // Lights, grille, number plates, mirrors
+      const front = at(kind.belt, 0.15), frontW = at(kind.width, 0.05), backW = at(kind.width, L - 0.05);
+      const lampY = front - 0.1;
+      for (const side of [-1, 1]) {
+        if (kind.old) {
+          P.part(new THREE.CylinderGeometry(0.1, 0.1, 0.1, 18).rotateX(Math.PI / 2), carMaterials.chrome, side * (frontW - 0.2), lampY, -0.02);
+          P.part(new THREE.CircleGeometry(0.085, 18).rotateY(Math.PI), carMaterials.headlight, side * (frontW - 0.2), lampY, -0.075);
+        } else {
+          P.part(new THREE.BoxGeometry(0.34, 0.1, 0.12), carMaterials.headlight, side * (frontW - 0.22), lampY, 0.02, 0, side * 0.12, 0);
+          P.part(new THREE.BoxGeometry(0.1, 0.05, 0.1), carMaterials.amber, side * (frontW - 0.08), lampY - 0.02, 0.06);
+        }
+        P.part(new THREE.BoxGeometry(0.26, 0.13, 0.1), carMaterials.taillight, side * (backW - 0.2), at(kind.belt, L - 0.1) - 0.13, L - 0.02);
+        // door mirror on a little stalk
+        const mz = kind.windshield[0] + 0.16, my = at(kind.belt, mz) + 0.1, mx = at(kind.width, mz);
+        P.part(new THREE.BoxGeometry(0.1, 0.05, 0.08), carMaterials.plastic, side * (mx + 0.03), my - 0.04, mz);
+        P.part(new THREE.BoxGeometry(0.07, 0.13, 0.2), kind.old ? carMaterials.chrome : paint, side * (mx + 0.11), my, mz + 0.02);
+      }
+      const grilleW = frontW - 0.45;
+      P.part(new THREE.BoxGeometry(grilleW * 2, 0.15, 0.1), kind.old ? carMaterials.chrome : carMaterials.plastic, 0, lampY - 0.03, 0.0);
+      P.part(new THREE.BoxGeometry(frontW * 1.1, 0.08, 0.08), carMaterials.plastic, 0, at(kind.bottom, 0.1) + 0.1, 0.02);
+      P.part(new THREE.BoxGeometry(0.52, 0.12, 0.02), carMaterials.plate, 0, at(kind.bottom, 0.1) + 0.22, -0.03);
+      P.part(new THREE.BoxGeometry(0.52, 0.12, 0.02), carMaterials.plate, 0, at(kind.bottom, L - 0.1) + 0.3, L + 0.05);
+      if (kind.old) {                                           // chrome bumpers
+        P.part(new THREE.BoxGeometry(frontW * 2 + 0.12, 0.16, 0.12), carMaterials.chrome, 0, at(kind.bottom, 0.1) + 0.12, -0.05);
+        P.part(new THREE.BoxGeometry(backW * 2 + 0.1, 0.15, 0.12), carMaterials.chrome, 0, at(kind.bottom, L - 0.1) + 0.12, L + 0.05);
+      }
+      if (kind.rails) {                                         // roof rails
+        for (const side of [-1, 1]) {
+          const z0 = kind.windshield[1] + 0.15, z1 = kind.rearGlass[0] - 0.05, y = carRoof(kind, (z0 + z1) / 2) + 0.06;
+          P.part(new THREE.BoxGeometry(0.04, 0.04, z1 - z0), carMaterials.plastic, side * (at(kind.width, 2.5) - 0.07 - kind.tumble * 0.6 - 0.12), y, (z0 + z1) / 2);
+        }
+      }
+      if (kind.bed) {                                           // the pickup bed's sides, front wall and tailgate
+        const [z0, z1] = kind.bed, floor = at(kind.belt, (z0 + z1) / 2), wallH = kind.bedTop - floor, w = at(kind.width, (z0 + z1) / 2);
+        for (const side of [-1, 1]) {
+          P.part(new THREE.BoxGeometry(0.07, wallH, z1 - z0), paint, side * (w - 0.035), floor + wallH / 2, (z0 + z1) / 2);
+          P.part(new THREE.BoxGeometry(0.11, 0.03, z1 - z0), kind.old ? paint : carMaterials.plastic, side * (w - 0.055), kind.bedTop + 0.015, (z0 + z1) / 2);
+          P.part(new THREE.BoxGeometry(0.06, wallH - 0.02, z1 - z0 - 0.08), carMaterials.liner, side * (w - 0.1), floor + wallH / 2, (z0 + z1) / 2);
+        }
+        P.part(new THREE.BoxGeometry(w * 2, wallH, 0.07), paint, 0, floor + wallH / 2, z1 - 0.035);
+        P.part(new THREE.BoxGeometry(w * 2 - 0.1, wallH - 0.02, 0.05), carMaterials.liner, 0, floor + wallH / 2, z1 - 0.09);
+        P.part(new THREE.BoxGeometry(w * 2 - 0.1, 0.08, 0.04), carMaterials.liner, 0, floor + 0.03, z0 + 0.05);
+      }
+      // Dark wheel wells inside the arches
+      for (const axle of kind.axles) {
+        P.part(new THREE.CylinderGeometry(kind.wheelR + 0.1, kind.wheelR + 0.1, 2 * (half.x - 0.06), 18, 1, true, 0, Math.PI).rotateZ(Math.PI / 2),
+          carMaterials.under, 0, kind.wheelR, axle);
+      }
+      P.finish();
+
+      // Wheels
+      const template = buildCarWheel(kind);
+      const wheels = [];
+      for (const axle of kind.axles) {
+        for (const side of [-1, 1]) {
+          const wheel = template.clone();
+          wheel.position.set(side * (half.x - kind.wheelW / 2 - 0.06), kind.wheelR, axle);
+          if (side < 0) wheel.rotation.y = Math.PI;
+          wheel.userData.home = { position: wheel.position.clone(), rotation: wheel.rotation.clone() };
+          shell.add(wheel);
+          wheels.push(wheel);
+        }
+      }
+
+      // Everything but the wheels can be crumpled: remember each mesh's undamaged shape
+      const crumple = [];
+      shell.traverse((o) => {
+        if (!o.isMesh || wheels.some((w) => w === o.parent)) return;
+        const position = o.geometry.getAttribute('position');
+        crumple.push({ mesh: o, base: position.array.slice() });
+      });
+
+      // A soft dark shadow underneath (the scene has no real shadows)
+      const shadow = new THREE.Mesh(new THREE.PlaneGeometry(half.x * 2 + 0.7, L + 0.8).rotateX(-Math.PI / 2), carShadowMaterial.clone());
+      shadow.renderOrder = -1;
+      scene.add(shadow);
+      scene.add(group);
+
+      const mass = kind.mass;
+      const area = L * top * 0.8;                          // side-on area the wind pushes on
+      const parked = {
+        spot, kind, index, group, shell, body, paint, wheels, crumple, shadow, half, mass,
+        drag: (0.5 * 1.2 * 1.05 * area) / mass,           // wind acceleration = drag × (wind speed)² (m/s²)
+        invInertia: new THREE.Vector3(3 / (mass * (half.y ** 2 + half.z ** 2)), 3 / (mass * (half.x ** 2 + half.z ** 2)), 3 / (mass * (half.x ** 2 + half.y ** 2))),
+        position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), velocity: new THREE.Vector3(), spin: new THREE.Vector3(),
+        asleep: true, still: 0, damage: 0, glassBroken: false, wheelsLost: 0, hitCooldown: 0, crashCooldown: 0, rock: 0,
+        colliders: [0, 1, 2].map(() => ({ x: 0, z: 0, radius: 1.0 })),
+        corners: [],
+      };
+      // The points that can touch the ground (in the group's frame): the tyres, the bumpers' corners, the roof's
+      // corners and, on a pickup, the top of the tailgate. `soft` = how much of a hit the tyres and springs soak up.
+      const corner = (x, y, z, soft = 0) => parked.corners.push(Object.assign(new THREE.Vector3(x, y - half.y, z - L / 2), { soft }));
+      const roof0 = kind.roof[0][0] + 0.45, roof1 = kind.roof[kind.roof.length - 1][0] - 0.2;
+      for (const sx of [-1, 1]) {
+        for (const axle of kind.axles) corner(sx * (half.x - 0.1), 0, axle, 0.65);
+        corner(sx * (at(kind.width, 0.1) - 0.05), at(kind.belt, 0.1) * 0.75, 0.02);
+        corner(sx * (at(kind.width, L - 0.1) - 0.05), at(kind.belt, L - 0.1) * 0.8, L - 0.02);
+        corner(sx * (half.x - 0.02), at(kind.belt, kind.axles[0] + 0.6), kind.axles[0] + 0.6);
+        corner(sx * (half.x - 0.02), at(kind.belt, kind.axles[1] - 0.3), kind.axles[1] - 0.3);
+        corner(sx * (half.x - 0.1 - kind.tumble * 0.7), carRoof(kind, roof0), roof0);
+        corner(sx * (half.x - 0.1 - kind.tumble * 0.7), carRoof(kind, roof1), roof1);
+        if (kind.bed) corner(sx * (half.x - 0.03), kind.bedTop, kind.bed[1]);
+      }
+      resetParkedCar(parked);
+      return parked;
+    }
+
+    const carShadowMaterial = (() => {
+      const [canvas, ctx] = makeCanvas(64, 128);
+      const g = ctx.createRadialGradient(32, 64, 4, 32, 64, 64);
+      g.addColorStop(0, 'rgba(0,0,0,0.85)');
+      g.addColorStop(0.55, 'rgba(0,0,0,0.6)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 128);
+      return new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, opacity: 0.7,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    })();
+
+    // Back where it was parked, good as new
+    function resetParkedCar(c) {
+      const { spot, half } = c;
+      c.position.set(spot.x, terrainHeight(spot.x, spot.z) + half.y, spot.z);
+      c.quaternion.setFromAxisAngle(UP, spot.heading);
+      c.velocity.set(0, 0, 0);
+      c.spin.set(0, 0, 0);
+      c.asleep = true;
+      c.still = c.damage = c.wheelsLost = c.hitCooldown = c.crashCooldown = c.rock = 0;
+      c.glassBroken = false;
+      c.body.material[1] = carMaterials.glass;
+      for (const wheel of c.wheels) {                           // put any torn-off wheels back on
+        c.shell.add(wheel);
+        wheel.position.copy(wheel.userData.home.position);
+        wheel.rotation.copy(wheel.userData.home.rotation);
+      }
+      for (const { mesh, base } of c.crumple) {
+        const position = mesh.geometry.getAttribute('position');
+        position.array.set(base);
+        position.needsUpdate = true;
+        mesh.geometry.computeVertexNormals();
+      }
+      placeParkedCar(c);
+    }
+    function resetParkedCars() {
+      looseWheels.length = 0;
+      for (const c of parkedCars) {
+        resetParkedCar(c);
+        for (const collider of c.colliders) treeColliders.push(collider);   // (resetTrees empties the list)
+      }
+    }
+
+    const _carUp = new THREE.Vector3(), _carAxis = new THREE.Vector3(), _carTilt = new THREE.Quaternion();
+    // Move the model (and its shadow, and the circles you bump into) to where the car is
+    function placeParkedCar(c) {
+      c.group.position.copy(c.position);
+      c.group.quaternion.copy(c.quaternion);
+      if (c.asleep && c.rock > 0.001) {                        // rocking on its springs in the gusts
+        _carTilt.setFromAxisAngle(_carAxis.set(0, 0, 1), Math.sin(time * 9.5 + c.spot.x) * c.rock);
+        c.group.quaternion.multiply(_carTilt);
+      }
+      const ground = terrainHeight(c.position.x, c.position.z);
+      const height = c.position.y - c.half.y - ground;
+      _carAxis.set(0, 0, 1).applyQuaternion(c.quaternion);       // along the car
+      const heading = Math.atan2(_carAxis.x, _carAxis.z);
+      c.shadow.position.set(c.position.x, ground + 0.04, c.position.z);
+      c.shadow.rotation.y = heading;
+      c.shadow.material.opacity = 0.7 * (1 - smoothstep(0.3, 5, height));
+      c.shadow.visible = c.shadow.material.opacity > 0.01;
+      const onGround = height < 1.2;
+      const along = Math.hypot(_carAxis.x, _carAxis.z) * c.half.z * 0.62;
+      c.colliders.forEach((collider, k) => {
+        const f = k - 1;
+        collider.x = onGround ? c.position.x + Math.sin(heading) * along * f : 1e6;
+        collider.z = onGround ? c.position.z + Math.cos(heading) * along * f : 1e6;
+      });
+      const u = sharedUniforms.uParked.value[c.index];
+      u.set(c.position.x, c.position.z, heading, onGround ? Math.max(1, Math.hypot(_carAxis.x, _carAxis.z) * c.half.z) : 0);
+    }
+
+    // Crumple the body: push the skin near `point` (in the body's own frame) along `direction`, up to `depth` metres
+    // in the middle of a dent `radius` across, with a little random wrinkling
+    const _dentPoint = new THREE.Vector3(), _dentDir = new THREE.Vector3();
+    function dentParkedCar(c, point, direction, radius, depth) {
+      for (const { mesh, base } of c.crumple) {
+        const position = mesh.geometry.getAttribute('position');
+        const a = position.array;
+        let moved = false;
+        for (let i = 0; i < a.length; i += 3) {
+          const dx = base[i] - point.x, dy = base[i + 1] - point.y, dz = base[i + 2] - point.z;
+          const d2 = (dx * dx + dy * dy + dz * dz) / (radius * radius);
+          if (d2 >= 1) continue;
+          const fall = (1 - d2) * (1 - d2);
+          const wrinkle = 0.75 + 0.5 * fract(Math.sin(i * 12.9898 + c.damage * 78.233) * 43758.5453);
+          const push = depth * fall * wrinkle;
+          a[i] += direction.x * push;
+          a[i + 1] += direction.y * push;
+          a[i + 2] += direction.z * push;
+          // metal only folds so far: no point of the skin ends up more than 70 cm from where it was built
+          const ox = a[i] - base[i], oy = a[i + 1] - base[i + 1], oz = a[i + 2] - base[i + 2];
+          const moved2 = ox * ox + oy * oy + oz * oz;
+          if (moved2 > 0.49) {
+            const k = 0.7 / Math.sqrt(moved2);
+            a[i] = base[i] + ox * k;
+            a[i + 1] = base[i + 1] + oy * k;
+            a[i + 2] = base[i + 2] + oz * k;
+          }
+          moved = true;
+        }
+        if (moved) {
+          position.needsUpdate = true;
+          mesh.geometry.computeVertexNormals();
+          mesh.geometry.computeBoundingSphere();
+        }
+      }
+    }
+    function fract(x) { return x - Math.floor(x); }
+
+    const _carColor = new THREE.Color(), _glassColor = new THREE.Color(0.78, 0.84, 0.86);
+    const _worldCorner = new THREE.Vector3(), _arm = new THREE.Vector3(), _contactVel = new THREE.Vector3(), _impulse = new THREE.Vector3();
+    const _tmpA = new THREE.Vector3(), _tmpB = new THREE.Vector3(), _invQ = new THREE.Quaternion(), _spinQ = new THREE.Quaternion();
+    // Spin change from an impulse J applied at arm r: Δω = I⁻¹ (r × J), with the inertia in the car's own frame
+    function applyCarImpulse(c, arm, impulse) {
+      c.velocity.addScaledVector(impulse, 1 / c.mass);
+      _tmpA.crossVectors(arm, impulse).applyQuaternion(_invQ.copy(c.quaternion).invert());
+      _tmpA.multiply(c.invInertia).applyQuaternion(c.quaternion);
+      c.spin.add(_tmpA);
+    }
+    // How hard it is to change the speed of the point at `arm` along `direction` (1 / effective mass)
+    const _resA = new THREE.Vector3(), _resB = new THREE.Vector3(), _slipDir = new THREE.Vector3();
+    function carResistance(c, arm, direction) {
+      _resA.crossVectors(arm, direction).applyQuaternion(_invQ.copy(c.quaternion).invert()).multiply(c.invInertia).applyQuaternion(c.quaternion);
+      _resB.crossVectors(_resA, arm);
+      return 1 / c.mass + direction.dot(_resB);
+    }
+
+    // The car hits the ground: crumple it where it hit, break the glass, throw off bits, and make a noise
+    function carImpact(c, corner, speed) {
+      c.damage += speed / 20;
+      const crush = 1 - corner.soft;
+      const distance = Math.hypot(c.position.x - camera.position.x, c.position.z - camera.position.z);
+      // dent: the skin at the corner that hit is shoved up (in the world), into the car
+      _dentPoint.copy(corner).multiplyScalar(0.92);
+      _dentPoint.y += c.half.y;
+      _dentPoint.z += c.half.z;
+      _dentDir.set(0, 1, 0).applyQuaternion(_invQ.copy(c.quaternion).invert());
+      dentParkedCar(c, _dentPoint, _dentDir, 0.8 + Math.min(speed, 18) * 0.06, Math.min(0.5, speed * 0.036) * crush);
+      // ...and the rest of the body takes a beating too: dings pushed in all over, toward the middle of the car
+      const skin = c.crumple[0].base;
+      for (let k = 0; k < Math.min(5, Math.floor(speed / 3)); k++) {
+        const v = Math.floor(Math.random() * (skin.length / 3)) * 3;
+        _dentPoint.set(skin[v], skin[v + 1], skin[v + 2]);
+        _dentDir.set(-_dentPoint.x, c.half.y - _dentPoint.y, 0);
+        if (_dentDir.lengthSq() < 1e-4) continue;
+        _dentDir.normalize();
+        dentParkedCar(c, _dentPoint, _dentDir, rand(0.35, 0.75), rand(0.06, 0.15) * Math.min(speed / 10, 1.5));
+      }
+      _worldCorner.copy(corner).applyQuaternion(c.quaternion).add(c.position);
+      const ground = terrainHeight(_worldCorner.x, _worldCorner.z);
+      for (let k = 0; k < Math.min(5, 1 + speed / 3); k++) {
+        spawnPuff(_worldCorner.x + rand(-1, 1), ground + rand(0.3, 1), _worldCorner.z + rand(-1, 1), rand(-3, 3), rand(1, 3.5), rand(-3, 3), rand(1.6, 3.2), rand(2.5, 5));
+      }
+      let glass = false;
+      if (!c.glassBroken && speed > 5) {
+        c.glassBroken = glass = true;
+        c.body.material[1] = carMaterials.broken;
+        for (let k = 0; k < 22; k++) {
+          spawnChunk(woodChunks, c.position.x + rand(-1, 1), c.position.y + rand(-0.2, 0.6), c.position.z + rand(-1, 1),
+            rand(-4, 4), rand(1, 5), rand(-4, 4), rand(0.02, 0.06), 0.01, rand(0.02, 0.06), _glassColor, rand(20, 30));
+        }
+      }
+      if (speed > 8) {                                        // bits of trim and panel
+        _carColor.copy(c.paint.color);
+        for (let k = 0; k < Math.min(4, speed / 4); k++) {
+          spawnChunk(woodChunks, _worldCorner.x, ground + 0.5, _worldCorner.z, rand(-5, 5), rand(2, 6), rand(-5, 5),
+            rand(0.2, 0.55), 0.02, rand(0.15, 0.4), _carColor, rand(25, 40));
+        }
+        if (c.damage > 0.9 && c.wheelsLost < 3 && Math.random() < 0.45) {   // a wheel tears off
+          const wheel = c.wheels.find((w) => w.parent === c.shell);
+          if (wheel) {
+            c.wheelsLost++;
+            scene.attach(wheel);                              // (keeps it where it is in the world)
+            looseWheels.push({
+              mesh: wheel, R: c.kind.wheelR, W: c.kind.wheelW, resting: false,
+              velocity: new THREE.Vector3(c.velocity.x + rand(-5, 5), rand(3, 7), c.velocity.z + rand(-5, 5)),
+              spin: new THREE.Vector3(rand(-14, 14), rand(-5, 5), rand(-14, 14)),
+            });
+          }
+        }
+      }
+      if (c.crashCooldown <= 0 || glass) {
+        playCarCrash(distance, Math.min(speed / 10, 1.6), glass);
+        c.crashCooldown = 0.25;
+      }
+      game.impact = Math.max(game.impact, clamp(1 - distance / 40, 0, 1) * Math.min(speed / 25, 0.5));
+      // landing on you
+      const p = player.position;
+      if (Math.hypot(_worldCorner.x - p.x, _worldCorner.z - p.z) < 1.6 && speed > 4) hurtByCar(c, speed);
+    }
+
+    // A car hits you (or your SUV, or the helicopter)
+    function hurtByCar(c, speed) {
+      if (game.state !== 'playing' || player.sheltered || c.hitCooldown > 0) return;
+      c.hitCooldown = 1.5;
+      const damage = heli.occupied ? 40 : car.occupied ? Math.min(45, speed * 2) : Math.min(95, 25 + speed * 4);
+      player.health -= damage;
+      game.hurtFlash = 1;
+      game.impact = Math.max(game.impact, 0.8);
+      if (car.occupied) car.rock += 0.8;
+      showToast(heli.occupied ? 'A flying car smashed into the helicopter!' : car.occupied ? 'A flying car slammed into the SUV!' : 'You were hit by a flying car!');
+      if (player.health <= 0) {
+        player.health = 0;
+        if (heli.occupied) heli.crashed = true;
+        gameOver(heli.occupied ? 'A flying car knocked the helicopter out of the sky.' : car.occupied ? 'A flying car crushed your SUV.' : 'A car thrown by the tornado hit you.');
+      }
+    }
+
+    const _parkedWind = new THREE.Vector2(), _windVel = new THREE.Vector3(), _relWind = new THREE.Vector3(), _windForce = new THREE.Vector3();
+    function updateParkedCars(dt) {
+      if (game.paused) return;
+      for (const c of parkedCars) {
+        c.hitCooldown = Math.max(0, c.hitCooldown - dt);
+        c.crashCooldown = Math.max(0, c.crashCooldown - dt);
+        getTornadoWind(c.position.x, c.position.z, _parkedWind);
+        const windSpeed = Math.hypot(_parkedWind.x, _parkedWind.y) * 50;   // m/s
+        const kmh = windSpeed * 3.6;
+        if (c.asleep) {
+          c.rock = Math.min(0.05, c.drag * windSpeed * windSpeed * 0.004) * smoothstep(60, 120, kmh);
+          // A parked car (in gear, handbrake on) starts to slide once the wind pushes harder than its tyres grip
+          if (c.drag * windSpeed * windSpeed > 3.6 || kmh > c.kind.lift) c.asleep = false;
+          placeParkedCar(c);
+          continue;
+        }
+        c.rock = 0;
+        // The shattered windows can blow in on their own (flying debris) in winds this strong
+        if (!c.glassBroken && kmh > 190 && Math.random() < dt * 0.8) {
+          c.glassBroken = true;
+          c.body.material[1] = carMaterials.broken;
+          playCarCrash(Math.hypot(c.position.x - camera.position.x, c.position.z - camera.position.z), 0.2, true);
+        }
+        const steps = 4, h = dt / steps;
+        let touching = false;
+        for (let s = 0; s < steps; s++) {
+          const ground = terrainHeight(c.position.x, c.position.z);
+          const height = c.position.y - c.half.y - ground;
+          // Wind drag on the body (pushing at a point a little above its middle, so it can tip it over)
+          _windVel.set(_parkedWind.x * 50, 0, _parkedWind.y * 50);
+          _relWind.subVectors(_windVel, c.velocity);
+          _windForce.copy(_relWind).multiplyScalar(c.drag * _relWind.length() * c.mass * h);
+          applyCarImpulse(c, _arm.set(0, c.half.y * 0.35, 0), _windForce);
+          // In the funnel's core the updraft lifts it – up to 15–25 m – and sets it tumbling
+          const lift = clamp((kmh - c.kind.lift) / 30, 0, 2) * (1 - smoothstep(10, 28, height));
+          c.velocity.y += (9.8 * lift * 1.25 - 9.8) * h;
+          if (lift > 0.3) c.spin.addScaledVector(_tmpB.set(rand(-1, 1), rand(-1, 1), rand(-1, 1)), 6 * lift * h);
+          c.velocity.multiplyScalar(Math.exp(-0.05 * h));
+          c.spin.multiplyScalar(Math.exp(-0.25 * h));
+          c.position.addScaledVector(c.velocity, h);
+          _spinQ.set(c.spin.x * h * 0.5, c.spin.y * h * 0.5, c.spin.z * h * 0.5, 0).multiply(c.quaternion);
+          c.quaternion.set(c.quaternion.x + _spinQ.x, c.quaternion.y + _spinQ.y, c.quaternion.z + _spinQ.z, c.quaternion.w + _spinQ.w).normalize();
+
+          // The ground pushes back at every point of the car that's gone into it
+          for (const corner of c.corners) {
+            _arm.copy(corner).applyQuaternion(c.quaternion);
+            _worldCorner.addVectors(c.position, _arm);
+            const floor = terrainHeight(_worldCorner.x, _worldCorner.z);
+            const depth = floor - _worldCorner.y;
+            if (depth <= 0) continue;
+            touching = true;
+            c.position.y += depth * 0.5;
+            _contactVel.crossVectors(c.spin, _arm).add(c.velocity);
+            const vn = _contactVel.y;
+            if (vn >= 0) continue;
+            if (-vn > 3.5) carImpact(c, corner, -vn);
+            const jn = (-(1 + 0.2) * vn) / carResistance(c, _arm, UP);
+            applyCarImpulse(c, _arm, _impulse.set(0, jn, 0));
+            // friction: metal and tyres scraping over the grass
+            _contactVel.crossVectors(c.spin, _arm).add(c.velocity);
+            _contactVel.y = 0;
+            const slip = _contactVel.length();
+            if (slip > 1e-4) {
+              _slipDir.copy(_contactVel).divideScalar(slip);
+              const jt = Math.min(slip / carResistance(c, _arm, _slipDir), 0.7 * jn);
+              applyCarImpulse(c, _arm, _impulse.copy(_slipDir).multiplyScalar(-jt));
+            }
+          }
+          if (touching) c.spin.multiplyScalar(Math.exp(-1.5 * h));
+        }
+        // Flying cars can hit you
+        const speed = c.velocity.length();
+        if (speed > 7) {
+          const p = player.position;
+          const reach = Math.max(c.half.x, c.half.z) * 0.8 + (heli.occupied ? 2.5 : car.occupied ? 2 : 0.6);
+          if (Math.hypot(c.position.x - p.x, c.position.y - (p.y + 1), c.position.z - p.z) < reach) hurtByCar(c, speed);
+        }
+        // Settled again (and the wind isn't strong enough to move it): it stops being simulated
+        if (touching && speed < 0.25 && c.spin.length() < 0.3 && c.drag * windSpeed * windSpeed < 3.6 && kmh < c.kind.lift) {
+          c.still += dt;
+          if (c.still > 0.8) {
+            c.asleep = true;
+            c.velocity.set(0, 0, 0);
+            c.spin.set(0, 0, 0);
+          }
+        } else {
+          c.still = 0;
+        }
+        placeParkedCar(c);
+      }
+      updateLooseWheels(dt);
+    }
+
+    // A torn-off wheel: blown along a little, bouncing, and then lying flat in the grass
+    const _wheelWind = new THREE.Vector2();
+    function updateLooseWheels(dt) {
+      for (const w of looseWheels) {
+        if (w.resting) continue;
+        const m = w.mesh;
+        getTornadoWind(m.position.x, m.position.z, _wheelWind);
+        w.velocity.x += (_wheelWind.x * 50 - w.velocity.x) * 0.25 * dt;
+        w.velocity.z += (_wheelWind.y * 50 - w.velocity.z) * 0.25 * dt;
+        w.velocity.y -= 9.8 * dt;
+        m.position.addScaledVector(w.velocity, dt);
+        m.rotation.x += w.spin.x * dt;
+        m.rotation.y += w.spin.y * dt;
+        m.rotation.z += w.spin.z * dt;
+        const ground = terrainHeight(m.position.x, m.position.z);
+        if (m.position.y < ground + w.R * 0.7) {
+          m.position.y = ground + w.R * 0.7;
+          w.velocity.y *= -0.35;
+          w.velocity.x *= 0.6;
+          w.velocity.z *= 0.6;
+          w.spin.multiplyScalar(0.6);
+          if (Math.abs(w.velocity.y) < 1.2 && Math.hypot(w.velocity.x, w.velocity.z) < 1.5) {
+            w.resting = true;
+            m.rotation.set(0, rand(0, 6.28), Math.PI / 2);
+            m.position.y = ground + w.W / 2;
+          }
+        }
+      }
+    }
+
+    // Crunching metal: a burst of noise ringing through two metallic resonances, a thud, and the tinkle of glass
+    function playCarCrash(distance, strength, glass) {
+      if (!sound.ctx) return;
+      const ctx = sound.ctx, start = ctx.currentTime + distance / 343;
+      const volume = (0.5 * clamp(strength, 0.15, 1.6)) / (1 + distance / 22);
+      if (volume < 0.004) return;
+      const out = ctx.createGain();
+      out.gain.value = 1;
+      const dull = ctx.createBiquadFilter();
+      dull.type = 'lowpass';
+      dull.frequency.value = lerp(9000, 900, clamp(distance / 250, 0, 1));    // far crashes are duller
+      out.connect(dull).connect(sound.master);
+      if (strength > 0.25) {
+        const noise = ctx.createBufferSource();
+        noise.buffer = sound.white;
+        const envelope = ctx.createGain();
+        envelope.gain.setValueAtTime(0.0001, start);
+        envelope.gain.exponentialRampToValueAtTime(volume, start + 0.01);
+        envelope.gain.exponentialRampToValueAtTime(0.0001, start + 0.35 + strength * 0.25);
+        for (const [frequency, q] of [[rand(900, 1300), 5], [rand(2300, 3100), 8], [rand(500, 700), 3]]) {
+          const ring = ctx.createBiquadFilter();
+          ring.type = 'bandpass';
+          ring.frequency.value = frequency;
+          ring.Q.value = q;
+          noise.connect(ring).connect(envelope);
+        }
+        envelope.connect(out);
+        noise.start(start, Math.random() * 3);
+        noise.stop(start + 1);
+        const thud = ctx.createOscillator();
+        const thudGain = ctx.createGain();
+        thud.frequency.setValueAtTime(85, start);
+        thud.frequency.exponentialRampToValueAtTime(32, start + 0.3);
+        thudGain.gain.setValueAtTime(volume * 1.6, start);
+        thudGain.gain.exponentialRampToValueAtTime(0.0001, start + 0.4);
+        thud.connect(thudGain).connect(out);
+        thud.start(start);
+        thud.stop(start + 0.45);
+      }
+      if (glass) {
+        for (let k = 0; k < 7; k++) {
+          const t = start + rand(0, 0.45);
+          const tinkle = ctx.createBufferSource();
+          tinkle.buffer = sound.white;
+          const high = ctx.createBiquadFilter();
+          high.type = 'bandpass';
+          high.frequency.value = rand(4500, 8000);
+          high.Q.value = 6;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(volume * 1.2, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + rand(0.04, 0.12));
+          tinkle.connect(high).connect(g).connect(out);
+          tinkle.start(t, Math.random() * 3);
+          tinkle.stop(t + 0.2);
+        }
+      }
+    }
+
+
+    // Park them all (everything above has to exist first)
+    const looseWheels = [];   // wheels torn off in a crash, bouncing and rolling away on their own
+    const parkedCars = PARKED_CARS.map((spot, i) => createParkedCar(spot, i));
+    resetParkedCars();
+
 
     // =====================================================================
     // 17. PLAYER AND GAME STATE
@@ -6386,6 +7309,7 @@
       game.hurtFlash = 0;
       game.impact = 0;
       resetTrees();                 // every tree stands up again
+      resetParkedCars();            // and every car is back where it was parked, undamaged
       sharedUniforms.uPuddles.value = 0.2;   // the puddles start small again
 
       // Park the SUV back where it started
@@ -8603,6 +9527,7 @@
       sharedUniforms.uHeli.value.set(heli.position.x, heli.position.z, Math.max(heli.agl, 0), heli.rpm * smoothstep(0.4, 1, heli.rpm));
       updateDebris(dt, time);
       updateTrees(dt);
+      updateParkedCars(dt);
       updateEffects(dt);
       flushTrees();
       updateRain(dt);
@@ -8659,6 +9584,7 @@
       composer, frame, simulate, grass, startGame, heli, chopper, helipad, HELI, HELIPAD, trees, dust, woodChunks, leafChunks, resetTrees, strikeLightning, openSettings, closeSettings, enterOrLeaveCar, toggleAnchors, keysDown, terrainHeight,
       boarding, ejection, eject, pullEjectHandle, shelter, SHELTER, SHELTER_GROUND, groundHeightAt, isInsideShelter, isUnderground,
       sharedUniforms, rainUniforms, siren, SIREN, sound,
+      parkedCars, PARKED_CARS, CAR_KINDS, dentParkedCar, resetParkedCars, looseWheels,
     };
   </script>
 </body>
