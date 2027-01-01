@@ -39,7 +39,6 @@
     .row { display: flex; justify-content: space-between; color: #c9d1d9; }
     .row b { color: #fff; }
     .bar { height: 8px; margin: 2px 0 6px; background: rgba(255,255,255,0.14); border-radius: 4px; overflow: hidden; }
-    #healthFill { height: 100%; width: 100%; background: #4cd964; transition: width 0.15s; }
     #status { margin-top: 6px; font-weight: 700; }
     .safe { color: #5dff7f; } .danger { color: #ff5a4f; } .caution { color: #ffd34f; }
 
@@ -232,8 +231,6 @@
   <div id="hud" class="panel">
     <h2>Tornado Field</h2>
     <div class="row optional"><span>View</span><b id="viewName">First-person</b></div>
-    <div class="row"><span>Health</span><b id="healthText">100</b></div>
-    <div class="bar"><div id="healthFill"></div></div>
     <div class="row"><span>Tornado distance</span><b id="tornadoDistance">–</b></div>
     <div class="row"><span>Wind here</span><b id="windSpeed">–</b></div>
     <div class="row"><span>Time survived</span><b id="timer">0 s</b></div>
@@ -437,9 +434,7 @@
       // (the tornado's strength, width and eye are set in the Settings screen – see STORM below)
 
       pushStrength: 2.8,      // how hard the tornado's wind shoves you around on foot
-      hurtWind: 90,           // tornado winds above this many km/h hurt you...
-      hurtPerKmh: 0.3,        // ...this much health per second for every km/h over it
-      healPerSecond: 15,      // healing while inside the shelter
+      hurtWind: 90,           // tornado winds above this many km/h are dangerous (the red ring in the bird's-eye view)
 
       topViewHeight: 95,      // starting height of the bird's-eye camera
       pixelRatio: Math.min(window.devicePixelRatio, PHONE ? 1 : 1.5),   // lower this (e.g. 1) if it runs slowly
@@ -2851,16 +2846,10 @@
       const reach = heli.occupied ? 3 : car.occupied ? 2.2 : 1.2;
       if (Math.hypot(h.x - p.x, h.y - (p.y + (heli.occupied ? 1.8 : 1)), h.z - p.z) > reach) return;
       siren.hitPlayer = true;
-      player.health -= heli.occupied ? 25 : car.occupied ? 10 : 45;
       game.hurtFlash = 1;
       game.impact = Math.max(game.impact, 0.6);
       if (car.occupied) car.rock += 0.4;
       showToast('The flying siren hit you!');
-      if (player.health <= 0) {
-        player.health = 0;
-        if (heli.occupied) heli.crashed = true;
-        gameOver(heli.occupied ? 'The flying siren smashed into the helicopter.' : 'The siren, torn off its pole, hit you.');
-      }
     }
 
     // Back up on its pole, good as new (when a new game starts)
@@ -3855,17 +3844,10 @@
     function hurtByTree(tree, onFoot, inCar) {
       if (game.state !== 'playing' || player.sheltered || tree.hitPlayer) return;
       tree.hitPlayer = true;
-      const damage = heli.occupied ? 30 : car.occupied ? inCar : onFoot;
-      player.health -= damage;
       game.hurtFlash = 1;
       game.impact = Math.max(game.impact, car.occupied ? 0.35 : 0.6);
       if (car.occupied) car.rock += 0.5;
       showToast(heli.occupied ? 'A flying tree smashed into the helicopter!' : car.occupied ? 'A tree slammed into the SUV!' : 'You were hit by a tree!');
-      if (player.health <= 0) {
-        player.health = 0;
-        if (heli.occupied) heli.crashed = true;
-        gameOver(heli.occupied ? 'A flying tree knocked the helicopter out of the sky.' : car.occupied ? 'A flying tree crushed your SUV.' : 'A flying tree hit you.');
-      }
     }
     // Flying trees that sweep through you
     function checkTreeHit(tree) {
@@ -7336,17 +7318,10 @@
     function hurtByCar(c, speed) {
       if (game.state !== 'playing' || player.sheltered || c.hitCooldown > 0) return;
       c.hitCooldown = 1.5;
-      const damage = heli.occupied ? 40 : car.occupied ? Math.min(45, speed * 2) : Math.min(95, 25 + speed * 4);
-      player.health -= damage;
       game.hurtFlash = 1;
       game.impact = Math.max(game.impact, 0.8);
       if (car.occupied) car.rock += 0.8;
       showToast(heli.occupied ? 'A flying car smashed into the helicopter!' : car.occupied ? 'A flying car slammed into the SUV!' : 'You were hit by a flying car!');
-      if (player.health <= 0) {
-        player.health = 0;
-        if (heli.occupied) heli.crashed = true;
-        gameOver(heli.occupied ? 'A flying car knocked the helicopter out of the sky.' : car.occupied ? 'A flying car crushed your SUV.' : 'A car thrown by the tornado hit you.');
-      }
     }
 
     const _parkedWind = new THREE.Vector2(), _windVel = new THREE.Vector3(), _relWind = new THREE.Vector3(), _windForce = new THREE.Vector3();
@@ -7544,8 +7519,8 @@
       position: new THREE.Vector3(),  // feet position on the ground
       yaw: 0,                         // looking left/right (radians)
       pitch: 0,                       // looking up/down (radians)
-      health: 100,
       sheltered: false,
+      suck: null,                     // being sucked up into the funnel: { angle, radius, climb, spin }
       bobPhase: 0,                    // the gentle up-and-down of walking
       vy: 0,                          // falling speed (m/s, + = up)
       moveX: 0, moveZ: 0,             // how fast your legs are carrying you (m/s), kept while you're in the air
@@ -7568,7 +7543,7 @@
       player.position.set(PLAYER_START.x, terrainHeight(PLAYER_START.x, PLAYER_START.z), PLAYER_START.z);
       player.yaw = PLAYER_START.yaw;
       player.pitch = 0.12;          // looking slightly up at the storm
-      player.health = 100;
+      player.suck = null;
       player.vy = 0;
       player.sheltered = false;
       tornado.distanceTravelled = 0;
@@ -7917,14 +7892,33 @@
       return Math.hypot(_push.x, _push.y) * 180;
     }
 
+    // Only the most violent tornadoes can suck you up: EF4 or EF5, and at least 30 m wide at the ground
+    const SUCK_UP = { ef: 4, width: 30 };
+    function tornadoCanSuckYouUp() { return storm.ef >= SUCK_UP.ef && storm.width >= SUCK_UP.width; }
+    // Is this spot inside the tornado's funnel (once it has fully come down)?
+    function insideFunnel(x, z) {
+      return tornado.strength > 0.9 && Math.hypot(x - tornado.position.x, z - tornado.position.z) < tornado.groundRadius * 1.1 + 1.5;
+    }
+
     function updatePlayer(dt) {
       if (game.state === 'gameover') {
         if (heli.occupied && heli.crashed) { player.position.copy(heli.position); return; }   // came down with the helicopter
         if (eject.active) return;                                                            // on the end of a parachute (section 20d)
-        // Lifted up and spun around by the tornado...
-        player.position.y = Math.min(player.position.y + 7 * dt, tornado.position.y + 45);
-        player.position.x += (tornado.position.x - player.position.x) * 2 * dt;
-        player.position.z += (tornado.position.z - player.position.z) * 2 * dt;
+        // Sucked up: whirled round the funnel the way its winds turn, drawn in towards it and carried up ever faster
+        const p = player.position, t = tornado.position;
+        if (!player.suck) {
+          getTornadoWind(p.x, p.z, _push);
+          const dx = p.x - t.x, dz = p.z - t.z, r = Math.max(Math.hypot(dx, dz), 0.5);
+          const spin = Math.sign(_push.y * dx - _push.x * dz) || 1;      // which way the tornado turns
+          player.suck = { angle: Math.atan2(dz, dx), radius: r, climb: 2, spin };
+        }
+        const suck = player.suck;
+        suck.radius = lerp(suck.radius, Math.max(tornado.groundRadius * 0.55, 2), clamp(dt * 1.2, 0, 1));
+        suck.angle += suck.spin * (tornado.spinRate * 0.9 + 0.6) * dt;
+        suck.climb = Math.min(suck.climb + 5 * dt, 18);
+        p.x = t.x + Math.cos(suck.angle) * suck.radius;
+        p.z = t.z + Math.sin(suck.angle) * suck.radius;
+        p.y = Math.min(p.y + suck.climb * dt, t.y + 70);
         player.yaw += 3 * dt;
         return;
       }
@@ -7948,19 +7942,14 @@
       if (!nowSheltered && player.sheltered) showToast('You left the shelter. Careful!');
       player.sheltered = nowSheltered;
 
-      // Winds over SETTINGS.hurtWind km/h hurt. The SUV protects you a lot, more with its anchors down.
-      const kmh = tornadoKmhAt(player.position.x, player.position.z);
-      const protection = heli.occupied ? 0.3 : !car.occupied ? 1 : car.anchors > 0.95 ? 0.1 : 0.4;
-      const hurt = Math.max(0, kmh - SETTINGS.hurtWind) * SETTINGS.hurtPerKmh * protection;
-      if (player.sheltered) {
-        player.health = Math.min(100, player.health + SETTINGS.healPerSecond * dt);
-      } else if (hurt > 0 && tornado.strength > 0.5) {
-        player.health -= hurt * dt;
-        game.hurtFlash = Math.max(game.hurtFlash, clamp(hurt / 25, 0.35, 1));
-      }
-      if (player.health <= 0) {
-        player.health = 0;
-        gameOver(heli.occupied ? 'The storm battered the helicopter until it fell out of the sky.' : eject.active ? 'The tornado caught your parachute.' : car.occupied ? 'The tornado rolled your SUV.' : 'The tornado picked you up.');
+      // There's no health. Out in the open, the only way the storm ends your game is by sucking you up into the
+      // funnel, and only the most violent tornadoes can do that (EF4 or EF5, and at least 30 m wide). Weaker ones
+      // shove you about but leave you on the ground. (The SUV and the helicopter have their own rules: updateCar,
+      // updateHeli.)
+      if (!player.sheltered && !car.occupied && !heli.occupied && !boarding.active && tornadoCanSuckYouUp() &&
+          insideFunnel(player.position.x, player.position.z)) {
+        gameOver(eject.active ? 'The tornado caught your parachute and sucked you up into the funnel.' : 'The tornado sucked you up into the funnel.', 'Sucked up!');
+        return;
       }
       game.timeSurvived += dt;
     }
@@ -8036,7 +8025,6 @@
         player.lastLanding = impact;
         if (impact > 4.5) game.impact = Math.max(game.impact, clamp(impact / 14, 0.1, 0.6));
         if (impact > 7.7) {                                       // more than about a 3 m drop
-          player.health -= (impact - 7.7) * 9;
           game.hurtFlash = 1;
           showToast('Ouch – that was a long way down!');
         }
@@ -8177,7 +8165,6 @@
       }
       if (crashed && Math.abs(car.speed) > 2) {
         if (car.occupied && Math.abs(car.speed) > 12) {
-          player.health -= (Math.abs(car.speed) - 12) * 1.5;
           game.hurtFlash = 1;
           showToast('Crash!');
         }
@@ -8256,14 +8243,13 @@
       car.slide.multiplyScalar(Math.exp(-(1.8 + car.anchors * 25) * dt));   // tyre grip slows the slide down
       car.rock = wind;
 
-      // Winds this strong can lift an SUV that isn't anchored
+      // An EF4+ tornado at least 30 m wide sucks up an SUV that isn't anchored, once its funnel (or its fiercest
+      // winds) reach it. Weaker tornadoes only slide it about.
       const kmh = wind * 180;
-      if (car.occupied && game.state === 'playing' && kmh > 250 && car.anchors < 0.9) {
+      if (car.occupied && game.state === 'playing' && car.anchors < 0.9 && tornadoCanSuckYouUp() &&
+          (kmh > 250 || insideFunnel(car.position.x, car.position.z))) {
         car.liftTime += dt;
-        if (car.liftTime > 1.6) {
-          player.health = 0;
-          gameOver('The wind lifted your SUV – drop the anchors next time!');
-        }
+        if (car.liftTime > 1.6) gameOver('The tornado sucked up your SUV – drop the anchors next time!', 'Sucked up!');
       } else {
         car.liftTime = Math.max(0, car.liftTime - dt);
       }
@@ -8340,7 +8326,6 @@
             if (car.occupied) game.impact = Math.max(game.impact, clamp(impact / 10, 0.2, 1));
           }
           if (car.occupied && impact > 9) {              // a fall of more than about 4 m
-            player.health -= (impact - 9) * 6;
             game.hurtFlash = 1;
             showToast('Hard landing!');
           }
@@ -8651,11 +8636,8 @@
             const sideways = Math.hypot(heli.velocity.x, heli.velocity.z);
             if (impact > 14 || sideways > 20) {
               heli.crashed = true;
-              player.health = 0;
               gameOver('You flew the helicopter into the ground.');
             } else if (impact > 5.5 || sideways > 9) {
-              const damage = Math.max(impact - 5.5, 0) * 7 + Math.max(sideways - 9, 0) * 3;
-              player.health -= damage;
               game.hurtFlash = 1;
               game.impact = 0.6;
               showToast('Hard landing!');
@@ -8681,13 +8663,12 @@
 
         heliHitsTrees(dt);
 
-        // Fly into winds this strong and the rotor can't cope: the tornado tears the helicopter apart
-        if (heli.occupied && game.state === 'playing' && !heli.landed && heli.kmh > 175) {
+        // Fly into an EF4+ tornado at least 30 m wide and the rotor can't cope: it sucks the helicopter in.
+        // Weaker tornadoes just throw it about.
+        if (heli.occupied && game.state === 'playing' && !heli.landed && tornadoCanSuckYouUp() &&
+            (heli.kmh > 175 || insideFunnel(heli.position.x, heli.position.z))) {
           heli.liftTime += dt;
-          if (heli.liftTime > 1.2) {
-            player.health = 0;
-            gameOver('The tornado tore the helicopter out of the sky.');
-          }
+          if (heli.liftTime > 1.2) gameOver('The tornado sucked the helicopter into its funnel.', 'Sucked up!');
         } else {
           heli.liftTime = Math.max(0, heli.liftTime - dt);
         }
@@ -8741,14 +8722,8 @@
         for (let k = 0; k < 4; k++) spawnSplinter(tree.x, discY, tree.z, rand(-5, 5), rand(2, 5), rand(-5, 5), 0.6);
         playTreeSound(Math.hypot(camera.position.x - tree.x, camera.position.z - tree.z), 0.4, false);
         if (heli.occupied && game.state === 'playing') {
-          player.health -= 14;
           game.hurtFlash = 1;
           showToast('Rotor strike! Climb away from the trees');
-          if (player.health <= 0) {
-            player.health = 0;
-            heli.crashed = true;
-            gameOver('The rotor hit a tree and the helicopter went down.');
-          }
         }
         return;
       }
@@ -8952,7 +8927,6 @@
         case 'landed': {
           const hard = Math.max(0, info.sink - 6) * 10 + Math.max(0, info.speed - 9) * 4;   // dropping fast, or dragged by the wind
           if (hard > 0) {
-            player.health -= hard;
             game.hurtFlash = 1;
             game.impact = Math.max(game.impact, 0.4);
           }
@@ -9030,7 +9004,6 @@
       if (eject.deathTimer > 0 && game.state === 'playing') {
         eject.deathTimer -= dt;
         if (eject.deathTimer <= 0) {
-          player.health = 0;
           gameOver(eject.deathReason, 'Ejected too low!');
         }
       }
@@ -9523,13 +9496,13 @@
 
 
     // =====================================================================
-    // 22. HUD – on-screen text, health bar, warnings and the shelter arrow
+    // 22. HUD – on-screen text, warnings and the shelter arrow
     // =====================================================================
     const $ = (id) => document.getElementById(id);
     const overlay = $('overlay'), overlayTitle = $('overlayTitle'), overlayText = $('overlayText');
     const overlayButton = $('overlayButton'), crosshair = $('crosshair'), viewName = $('viewName');
     const hud = {
-      healthText: $('healthText'), healthFill: $('healthFill'), distance: $('tornadoDistance'),
+      distance: $('tornadoDistance'),
       wind: $('windSpeed'), timer: $('timer'), status: $('status'), warning: $('warning'),
       arrow: $('arrow'), shelterText: $('shelterText'), toast: $('toast'),
       stormName: $('stormName'), clock: $('clock'), carRows: $('carRows'), carSpeed: $('carSpeed'),
@@ -9557,10 +9530,6 @@
 
     function updateHUD(dt) {
       const distance = distanceToTornado();
-      const health = Math.ceil(player.health);
-      hud.healthText.textContent = health;
-      hud.healthFill.style.width = `${player.health}%`;
-      hud.healthFill.style.background = health > 50 ? '#4cd964' : health > 25 ? '#ffcc00' : '#ff3b30';
       hud.distance.textContent = `${Math.round(distance)} m`;
       hud.timer.textContent = `${Math.floor(game.timeSurvived)} s`;
       hud.wind.textContent = player.sheltered ? 'sheltered' : `${Math.round(windSpeedHere() * 180)} km/h`;
@@ -9709,7 +9678,9 @@
       ui.efValue.textContent = `EF${storm.ef}`;
       ui.efInfo.textContent = `${ef.label} · winds ${ef.range}`;
       ui.widthValue.textContent = `${storm.width} m`;
-      ui.widthInfo.textContent = `${describeWidth(storm.width)} – width at the ground`;
+      ui.widthInfo.textContent = `${describeWidth(storm.width)} – width at the ground. ` + (tornadoCanSuckYouUp()
+        ? '⚠ EF4+ and 30 m or wider: this one can suck you up!'
+        : 'Too weak or too narrow to suck you up (that takes EF4+ and 30 m or wider)');
       ui.eyeValue.textContent = storm.eye > 0 ? `${storm.eye} m` : 'none';
       ui.eyeInfo.textContent = storm.eye > 0
         ? 'A calm, hollow core in the middle – the winds are fastest around its edge'
