@@ -5835,7 +5835,7 @@
       maxSpeed: 34, maxReverse: 9,     // m/s (34 m/s = 122 km/h)
       accel: 11, brake: 16,            // m/s² (0 to 100 km/h in about 3.5 s)
       maxSteer: 0.78,                  // radians the front wheels can turn at low speed
-      grip: 15,                        // m/s² of sideways grip in a turn (about 1.5 g: it corners like a rally car)
+      turnRate: 1.65, turnRateFast: 1.1,   // radians per second it can swing round: at walking pace / at top speed
       steerSpeed: 4.5,                 // radians per second the steering moves
       halfWidth: 1.18, halfLength: 2.8,
     };
@@ -5871,6 +5871,7 @@
       climb: 9, descend: 7,                      // m/s
       turnRate: 2.4,                             // radians per second (a full circle in about 2.6 s)
       turnResponse: 6,                           // how quickly it starts and stops turning
+      turnCarry: 0.92,                           // how much of its speed swings round with the nose in a turn (1 = all)
       spoolUp: 6,                                // seconds for the rotor to reach flying speed
       ceiling: SETTINGS.cloudBase - 16,          // you can't fly up into the storm cloud
     };
@@ -8160,9 +8161,11 @@
       if (handbrake) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), 18 * dt);
       car.braking = handbrake || (throttle < 0 && car.speed > 0.3) || (throttle > 0 && car.speed < -0.3);
 
-      // ---- Steering: the faster you go, the less the front wheels can turn ----
-      // (limited so the tyres never need more than CAR.grip of sideways grip: turn radius = speed² / grip)
-      const maxSteer = Math.min(CAR.maxSteer, Math.atan((CAR.grip * CAR.wheelBase) / Math.max(car.speed * car.speed, 0.01)));
+      // ---- Steering: the faster you go, the less the front wheels need to turn ----
+      // (limited so the SUV never swings round faster than turnRate, which only drops a little at top speed,
+      // so it still corners hard when it's going fast: turn rate = speed / wheelBase × tan(steer))
+      const turnCap = lerp(CAR.turnRate, CAR.turnRateFast, clamp(Math.abs(car.speed) / CAR.maxSpeed, 0, 1));
+      const maxSteer = Math.min(CAR.maxSteer, Math.atan((turnCap * CAR.wheelBase) / Math.max(Math.abs(car.speed), 0.01)));
       car.steer += clamp(steerInput * maxSteer - car.steer, -CAR.steerSpeed * dt, CAR.steerSpeed * dt);
       car.heading += (car.speed / CAR.wheelBase) * Math.tan(car.steer) * dt;
 
@@ -8227,7 +8230,8 @@
       // Body: squats when the anchors are down, leans back when accelerating, rocks in strong wind
       const accelerating = car.throttle * (car.anchors > 0.02 ? 0 : 1);
       car.pitch = lerp(car.pitch, accelerating * 0.025 * Math.sign(car.speed || 1) - (car.braking ? 0.03 : 0), clamp(dt * 4, 0, 1));
-      car.roll = lerp(car.roll, -car.steer * car.speed * 0.006, clamp(dt * 4, 0, 1));
+      const cornering = car.speed * car.speed / CAR.wheelBase * Math.tan(car.steer);      // sideways pull in a turn, m/s²
+      car.roll = lerp(car.roll, -clamp(cornering * 0.0024, -0.09, 0.09), clamp(dt * 4, 0, 1));   // leans out of hard turns
       const gustRock = Math.sin(time * 9.3) * 0.5 + Math.sin(time * 5.1 + 1) * 0.5;
       const rock = Math.min(car.rock, 1.8) * (0.006 + 0.03 * (1 - car.anchors)) * gustRock;
       suv.body.rotation.set(car.pitch, 0, car.roll + rock);
@@ -8464,6 +8468,14 @@
         heli.yawRate += (turnInput * HELI.turnRate * (heli.landed ? 0 : 1) - heli.yawRate) * clamp(dt * HELI.turnResponse, 0, 1);
         if (!heli.landed) heli.yawRate += Math.sin(time * 2.7 + 1) * rough * 0.02 * dt * 10;
         heli.yaw += heli.yawRate * dt;
+        if (!heli.landed) {
+          // Banked turn: its speed through the air swings round with the nose, so it flies where it points
+          // instead of skidding on in the old direction
+          const d = heli.yawRate * dt * HELI.turnCarry, c = Math.cos(d), sn = Math.sin(d);
+          const ax = heli.velocity.x - heli.drift.x, az = heli.velocity.z - heli.drift.z;
+          heli.velocity.x = ax * c + az * sn + heli.drift.x;
+          heli.velocity.z = az * c - ax * sn + heli.drift.z;
+        }
 
         // Keep it near the field
         const limit = SETTINGS.fieldHalfSize + 330, far = Math.max(Math.abs(heli.position.x), Math.abs(heli.position.z));
@@ -8507,7 +8519,7 @@
         // Tilt: nose down to speed up and to cruise fast, bank into turns and slides, shaken by gusts
         const shake = rough * 0.004 + heli.kmh / 6000;
         const wantPitch = heli.landed ? 0 : clamp(-accelForward / 9.8 * 0.8 - forward * 0.0035, -0.32, 0.26) + Math.sin(time * 6.1) * shake;
-        const wantRoll = heli.landed ? Math.sin(time * 4.3) * heli.kmh / 2500 : clamp(heli.yawRate * forward * 0.012 - accelSide / 9.8 * 0.9 - sideways * 0.004, -0.5, 0.5) + Math.sin(time * 5.3 + 2) * shake;
+        const wantRoll = heli.landed ? Math.sin(time * 4.3) * heli.kmh / 2500 : clamp(heli.yawRate * forward * 0.012 - accelSide / 9.8 * 0.9 - sideways * 0.004, -0.7, 0.7) + Math.sin(time * 5.3 + 2) * shake;
         heli.pitch = lerp(heli.pitch, wantPitch, clamp(dt * 4, 0, 1));
         heli.roll = lerp(heli.roll, wantRoll, clamp(dt * 4, 0, 1));
         heli.shake = shake;
@@ -8663,7 +8675,7 @@
       }
       if (heli.cameraMode === 'chase') {
         const turn = heli.yaw - heli.chaseYaw;
-        heli.chaseYaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * clamp(dt * 2.5, 0, 1);
+        heli.chaseYaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * clamp(dt * 4, 0, 1);   // (keeps up in tight turns)
         const yaw = heli.chaseYaw + heli.orbitYaw, pitch = heli.orbitPitch, distance = 17;
         _chaseTarget.set(heli.position.x, heli.position.y + 2.2, heli.position.z);
         _firstPos.set(
@@ -9222,7 +9234,7 @@
       if (car.cameraMode === 'chase') {
         // Follow the SUV's heading with a little lag, like a camera on a spring
         const turn = car.heading - car.chaseYaw;
-        car.chaseYaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * clamp(dt * 3, 0, 1);
+        car.chaseYaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * clamp(dt * 4.5, 0, 1);   // (keeps up in tight turns)
         const yaw = car.chaseYaw + car.orbitYaw;
         const pitch = car.orbitPitch;
         const distance = 8;
