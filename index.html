@@ -15,7 +15,7 @@
   <link rel="icon" href="icons/favicon-32.png" type="image/png" sizes="32x32" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <title>Tornado Field – Find Shelter!</title>
-  <meta name="claude:search" content="A 3D tornado survival and storm-chasing game played in the browser. Walk a fenced farm field in first person or watch from a bird's-eye view, drive an armoured storm-chaser vehicle with ground anchors, fly a helicopter, and reach the concrete shelter before the tornado arrives. A settings screen picks the tornado type (cone, supercell, rope, wedge, multiple-vortex, satellite, landspout, rain-wrapped), EF0–EF5 strength, width and time of day.">
+  <meta name="claude:search" content="A 3D tornado survival and storm-chasing game played in the browser. Walk a fenced farm field in first person or watch from a bird's-eye view, drive an armoured storm-chaser vehicle with ground anchors, fly a helicopter, and reach the underground storm shelter before the tornado arrives. A settings screen picks the tornado type (cone, supercell, rope, wedge, multiple-vortex, satellite, landspout, rain-wrapped), EF0–EF5 strength, width and time of day.">
 
   <style>
     * { box-sizing: border-box; }
@@ -342,7 +342,7 @@
       </div>
       <p id="overlayText">
         A tornado is forming over the farm. Watch it touch down, explore the field, but get inside the
-        <b class="safe">concrete storm shelter</b> before it reaches you! (Best with sound on.)
+        <b class="safe">underground storm shelter</b> before it reaches you! (Best with sound on.)
       </p>
       <div id="rotateHint" class="touchOnly">Tip: turn your phone sideways for a bigger view.</div>
       <div class="controls touchHelp">
@@ -446,8 +446,21 @@
     // The land is flat-ish inside the fence and rises into hills from HILLS_START to HILLS_END metres out
     const HILLS_START = SETTINGS.fieldHalfSize + 40, HILLS_END = SETTINGS.fieldHalfSize + 420;
 
-    // Where the storm shelter stands and how big it is (metres)
-    const SHELTER = { x: -35, z: 30, width: 8, depth: 6, height: 3, wall: 0.3, doorWidth: 1.8 };
+    // The storm shelter: a concrete room buried under the field, reached down a flight of steps under a pair of
+    // sloping steel cellar doors. (x, z) is the middle of the room; the entrance sticks out on its +Z side.
+    // The other numbers are in metres, measured from that middle (z) and from the grass (heights).
+    const SHELTER = {
+      x: -35, z: 30,
+      width: 8, depth: 6, wall: 0.3,   // the room, measured outside its walls
+      floor: 2.8, ceiling: 2.4,        // how deep the room's floor is under the grass, and how high the room is inside
+      stairHalf: 0.8, curb: 0.2,       // half the width of the stairwell, and how thick its concrete curb is
+      back: 3.8, front: 6.4,           // the entrance's curb runs from here (by the room) to here (z)
+      low: 0.22, high: 1.05,           // the shut doors slope up from this height at the front to this at the back
+      stairTop: 6.2, stairBottom: 3.615, steps: 12,   // the flight of steps: where it starts and ends (z), and how many
+    };
+    // The opening the steps go down through, under the doors (z), and where to head for (in front of the doors)
+    const HATCH = { z0: SHELTER.back + SHELTER.curb, z1: SHELTER.stairTop };
+    const SHELTER_DOOR = { x: SHELTER.x, z: SHELTER.z + SHELTER.front + 0.6 };
 
     // The tornado travels round and round a smooth loop through these (x, z) points
     // (it wanders all over the field, and passes right by where you start and over the shelter)
@@ -546,6 +559,8 @@
     const saveStorm = () => { try { localStorage.setItem('tornadoField.storm', JSON.stringify(storm)); } catch (e) { /* private mode */ } };
 
     const UP = new THREE.Vector3(0, 1, 0);
+    const ONE = new THREE.Vector3(1, 1, 1);
+    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
     const BREEZE = new THREE.Vector2(0.8, 0.6).normalize();   // the storm's general wind direction
     const { clamp, lerp } = THREE.MathUtils;
 
@@ -583,12 +598,12 @@
       h += far * (22 + 12 * Math.sin(Math.atan2(z, x + 0.0001) * 3 + 1) + 7 * Math.sin(x * 0.011 + z * 0.007));
       return h;
     }
-    const SHELTER_FLOOR = rawTerrainHeight(SHELTER.x, SHELTER.z);
+    const SHELTER_GROUND = rawTerrainHeight(SHELTER.x, SHELTER.z);
 
     // The real height: the same, but flattened into a level pad around the shelter
     function terrainHeight(x, z) {
       const d = Math.hypot(x - SHELTER.x, z - SHELTER.z);
-      return lerp(SHELTER_FLOOR, rawTerrainHeight(x, z), smoothstep(9, 20, d));
+      return lerp(SHELTER_GROUND, rawTerrainHeight(x, z), smoothstep(9, 20, d));
     }
 
     // Wind is a 2D vector: .x = east/west (X axis), .y = north/south (Z axis).
@@ -639,9 +654,12 @@
     const GLSL_COMMON = /* glsl */ `
       #define SHELTER_X ${f(SHELTER.x)}
       #define SHELTER_Z ${f(SHELTER.z)}
-      #define SHELTER_HALF_W ${f(SHELTER.width / 2)}
-      #define SHELTER_HALF_D ${f(SHELTER.depth / 2)}
-      #define SHELTER_FLOOR ${f(SHELTER_FLOOR)}
+      #define SHELTER_GROUND ${f(SHELTER_GROUND)}
+      // (min x, max x, min z, max z) of the shelter's entrance (no grass grows there), and of the hole in the
+      // ground that its steps go down through
+      #define SHELTER_ENTRY vec4(${f(SHELTER.x - 1.45)}, ${f(SHELTER.x + 1.45)}, ${f(SHELTER.z + SHELTER.back - 0.2)}, ${f(SHELTER.z + SHELTER.front + 1.0)})
+      #define SHELTER_HOLE vec4(${f(SHELTER.x - SHELTER.stairHalf - 0.1)}, ${f(SHELTER.x + SHELTER.stairHalf + 0.1)}, ${f(SHELTER.z + HATCH.z0 - 0.1)}, ${f(SHELTER.z + HATCH.z1 + 0.1)})
+      bool inRect(vec2 p, vec4 r) { return p.x > r.x && p.x < r.y && p.y > r.z && p.y < r.w; }
       #define BREEZE_DIR vec2(${f(BREEZE.x)}, ${f(BREEZE.y)})
       #define PAD_X ${f(HELIPAD.x)}
       #define PAD_Z ${f(HELIPAD.z)}
@@ -681,7 +699,7 @@
       }
       float terrainHeight(vec2 p) {
         float d = length(p - vec2(SHELTER_X, SHELTER_Z));
-        return mix(SHELTER_FLOOR, rawTerrainHeight(p), smoothstep(9.0, 20.0, d));
+        return mix(SHELTER_GROUND, rawTerrainHeight(p), smoothstep(9.0, 20.0, d));
       }
       vec2 tornadoWind(vec2 p) {
         vec2 d = p - uTornado.xz;
@@ -773,6 +791,7 @@
       uHeli: { value: new THREE.Vector4(0, 0, 100, 0) },   // the helicopter's rotor downwash (see heliWash)
       uVortex: { value: new THREE.Vector4() },             // multiple-vortex whirls (see tornadoWind)
       uSatellite: { value: new THREE.Vector4() },          // the satellite tornado's winds
+      uBunkerDoors: { value: 0 },                          // how far the storm shelter's doors are open (0..1)
     };
 
 
@@ -1215,6 +1234,7 @@
         shader.fragmentShader = shader.fragmentShader
           .replace('#include <common>', '#include <common>\n' + GLSL_COMMON + '\nvarying vec3 vWorldPos;')
           .replace('#include <map_fragment>', `#include <map_fragment>
+            if (inRect(vWorldPos.xz, SHELTER_HOLE)) discard;     // the storm shelter's steps go down here
             diffuseColor.rgb *= fieldTint(vWorldPos.xz) * (0.85 + 0.3 * valueNoise(vWorldPos.xz * 0.6));`);
       };
       return new THREE.Mesh(geometry, material);
@@ -1290,8 +1310,7 @@
             // Where is this blade? (wrap the patch so it stays centred on the player)
             vec2 rootXZ = uGrassCenter - 0.5 * uPatchSize + mod(aOffset - uGrassCenter + 0.5 * uPatchSize, uPatchSize);
             float fade = 1.0 - smoothstep(0.5, 0.98, length(rootXZ - uGrassCenter) / (0.5 * uPatchSize));
-            vec2 toShelter = abs(rootXZ - vec2(SHELTER_X, SHELTER_Z));
-            if (toShelter.x < SHELTER_HALF_W + 0.4 && toShelter.y < SHELTER_HALF_D + 0.4) fade = 0.0;
+            if (inRect(rootXZ, SHELTER_ENTRY)) fade = 0.0;   // none on the shelter's entrance (grass does grow over its buried room)
             // ...or under the SUV (turn the blade's spot into the SUV's own frame)
             vec2 toCar = rootXZ - uCar.xy;
             vec2 carLocal = vec2(toCar.x * cos(uCar.z) - toCar.y * sin(uCar.z), toCar.x * sin(uCar.z) + toCar.y * cos(uCar.z));
@@ -1830,13 +1849,16 @@
 
 
     // =====================================================================
-    // 9. STORM SHELTER – a small concrete bunker with an open steel door
+    // 9. STORM SHELTER – a concrete room buried under the field. Steps go down to it under a pair of
+    // sloping steel cellar doors, which swing open as you come near and drop shut behind you.
     // Walls are listed once and used twice: to build the meshes and as collision boxes.
     // =====================================================================
-    const colliders = [];   // rectangles on the ground the player can't walk through
+    const colliders = [];         // rectangles on the ground the player (and the SUV) can't go through
+    const bunkerColliders = [];   // the same, down in the shelter (they don't get in your way up on the grass)
+    const carColliders = [];      // extra ones just for the SUV (so it can't drive down the shelter's steps)
 
     // A box whose texture coordinates are in real metres, so the concrete isn't stretched
-    function texturedBox(width, height, depth, material, tile = 2.5) {
+    function texturedBoxGeometry(width, height, depth, tile = 2.5) {
       const geometry = new THREE.BoxGeometry(width, height, depth);
       const uv = geometry.attributes.uv;
       const faceSizes = [[depth, height], [depth, height], [width, depth], [width, depth], [width, height], [width, height]];
@@ -1846,116 +1868,424 @@
           uv.setXY(i, (uv.getX(i) * faceSizes[face][0]) / tile, (uv.getY(i) * faceSizes[face][1]) / tile);
         }
       }
-      return new THREE.Mesh(geometry, material);
+      return geometry;
+    }
+    function texturedBox(width, height, depth, material, tile = 2.5) {
+      return new THREE.Mesh(texturedBoxGeometry(width, height, depth, tile), material);
     }
 
-    function isNearShelter(x, z, margin) {
-      return Math.abs(x - SHELTER.x) < SHELTER.width / 2 + margin &&
-             Math.abs(z - SHELTER.z) < SHELTER.depth / 2 + margin;
+    // How high the shut doors are (their underside) at a spot z metres from the room's middle
+    const lidHeight = (z) => SHELTER.low + (SHELTER.high - SHELTER.low) * (SHELTER.front - z) / (SHELTER.front - HATCH.z0);
+    const DOOR_SWING = 1.92;      // how far the doors swing open (radians): a little past upright
+
+    // How high the steps are, z metres from the room's middle (0 = the grass). A smooth slope: you glide down them.
+    function stairHeight(z) {
+      const top = SHELTER.stairTop + 0.12, bottom = SHELTER.stairBottom;
+      return -SHELTER.floor * clamp((top - z) / (top - bottom), 0, 1);
     }
 
-    // True when a position is inside the shelter's four walls
+    // Is this spot down in the shelter (its steps or its room), below the grass? Walking over the buried room doesn't count.
+    function isUnderground(position) {
+      const x = position.x - SHELTER.x, z = position.z - SHELTER.z;
+      return position.y < SHELTER_GROUND - 0.5 && Math.abs(x) < SHELTER.width / 2 + 0.5 &&
+             z > -SHELTER.depth / 2 - 0.5 && z < SHELTER.front + 0.5;
+    }
+
+    // True when you're safe: in the room, or far enough down the steps
     function isInsideShelter(position) {
-      return Math.abs(position.x - SHELTER.x) < SHELTER.width / 2 - SHELTER.wall &&
-             Math.abs(position.z - SHELTER.z) < SHELTER.depth / 2 - SHELTER.wall;
+      if (position.y > SHELTER_GROUND - 1.6) return false;
+      const x = Math.abs(position.x - SHELTER.x), z = position.z - SHELTER.z;
+      return (x < SHELTER.width / 2 && Math.abs(z) < SHELTER.depth / 2) || (x < SHELTER.stairHalf + 0.1 && z > 0 && z < SHELTER.front);
+    }
+
+    // How high the shelter's entrance stands at (x, z) – its curb and shut doors, or the doors standing open –
+    // so the helicopter and falling things can land on it (or -Infinity if (x, z) isn't on it)
+    function shelterTopAt(x, z, margin) {
+      const dx = Math.abs(x - SHELTER.x), dz = z - SHELTER.z;
+      if (dx > SHELTER.stairHalf + SHELTER.curb + margin || dz < SHELTER.back - margin || dz > SHELTER.front + margin) return -Infinity;
+      return SHELTER_GROUND + (shelter.doorsOpen > 0.2 ? 2.1 : SHELTER.high + 0.25);
+    }
+
+    // Under the ground the sun and the sky can't reach, except down the steps while the doors are open, so the
+    // shelter's inside is lit mostly by its lamp. This dims sunlight and skylight by how much sky each spot can see;
+    // the lamp and your flashlight still light it fully.
+    const BUNKER_GLSL = /* glsl */ `
+      uniform float uBunkerDoors;
+      varying vec3 vBunkerPos;
+      float bunkerDaylight(vec3 p) {
+        float open = smoothstep(${f(SHELTER.z + 3.4)}, ${f(SHELTER.z + HATCH.z1 + 0.1)}, p.z);   // none in the room, all of it by the doors
+        float deep = smoothstep(${f(SHELTER_GROUND - SHELTER.floor - 0.2)}, ${f(SHELTER_GROUND + 0.1)}, p.y);
+        return open * mix(0.3, 1.0, deep) * mix(0.06, 1.0, uBunkerDoors);
+      }`;
+    function indoorShader(shader) {
+      shader.uniforms.uBunkerDoors = sharedUniforms.uBunkerDoors;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vBunkerPos;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvBunkerPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\n' + BUNKER_GLSL)
+        .replace('#include <lights_fragment_begin>', 'float bunkerSky = bunkerDaylight(vBunkerPos);\n' +
+          THREE.ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );',
+            'getDirectionalLightInfo( directionalLight, directLight );\ndirectLight.color *= bunkerSky * bunkerSky;') +
+          '\nirradiance *= mix(0.16, 1.0, bunkerSky);');
+    }
+    const indoor = (material) => { material.onBeforeCompile = indoorShader; return material; };
+
+    // Steel tread plate for the doors: rows of raised lugs, olive paint worn to bare metal on top of them, and rust
+    const treadPlateSurface = createSurface(256, 6, (u, v, out) => {
+      const cells = 8;
+      const iu = Math.floor(u * cells), iv = Math.floor(v * cells);
+      const fu = u * cells - iu - 0.5, fv = v * cells - iv - 0.5;
+      const flip = (iu + iv) % 2 === 0 ? 1 : -1;                 // each lug lies across the one beside it
+      const along = (fu + flip * fv) * 0.7071, across = (fu - flip * fv) * 0.7071;
+      const lug = Math.sqrt(Math.max(0, 1 - (along / 0.34) ** 2 - (across / 0.085) ** 2));
+      const wear = tileFbm(u, v, 4, 4, 4, 141);
+      const rust = smoothstep(0.6, 0.76, tileFbm(u, v, 6, 6, 4, 143));
+      const grime = tileFbm(u, v, 32, 32, 2, 147);
+      const bare = smoothstep(0.35, 0.9, lug) * 0.6;
+      const shade = 0.78 + 0.26 * wear + 0.1 * grime;
+      out[0] = lerp(lerp(0.29, 0.46, bare), 0.4, rust) * shade;
+      out[1] = lerp(lerp(0.33, 0.45, bare), 0.21, rust) * shade;
+      out[2] = lerp(lerp(0.24, 0.42, bare), 0.1, rust) * shade;
+      out[3] = lug * 0.85 + grime * 0.1;
+    });
+
+    // A little poster on the shelter wall
+    function createPosterTexture() {
+      const [canvas, ctx] = makeCanvas(256, 352);
+      ctx.fillStyle = '#e9e1c9';
+      ctx.fillRect(0, 0, 256, 352);
+      ctx.fillStyle = '#1d5e31';
+      ctx.fillRect(0, 0, 256, 74);
+      ctx.fillStyle = '#eef3ee';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 30px system-ui, sans-serif';
+      ctx.fillText('IN A TORNADO', 128, 48);
+      ctx.fillStyle = '#2a2a24';
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 21px system-ui, sans-serif';
+      ['1. Get underground', '2. Shut the doors', '3. Stay away from', '    the steps', '4. Cover your head', '5. Wait for the all-clear'].forEach((line, i) => ctx.fillText(line, 18, 118 + i * 38));
+      const rnd = makeRandom(19);
+      for (let i = 0; i < 500; i++) {          // age spots and creases
+        ctx.fillStyle = `rgba(90,70,40,${rnd() * 0.12})`;
+        ctx.fillRect(rnd() * 256, rnd() * 352, 1 + rnd() * 4, 1 + rnd() * 4);
+      }
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      return texture;
     }
 
     function createShelter() {
       const group = new THREE.Group();
-      group.position.set(SHELTER.x, SHELTER_FLOOR, SHELTER.z);
-      const concrete = new THREE.MeshStandardMaterial({
-        map: concreteSurface.map, normalMap: concreteSurface.normalMap, roughness: 0.93,
-      });
+      group.position.set(SHELTER.x, SHELTER_GROUND, SHELTER.z);
+      const P = createPartCollector(group);
+      const standard = (options) => new THREE.MeshStandardMaterial(options);
+
+      // Outdoors: the concrete entrance, the doors and the sign
+      const concrete = standard({ map: concreteSurface.map, normalMap: concreteSurface.normalMap, roughness: 0.93 });
       const darkConcrete = concrete.clone();
       darkConcrete.color.setRGB(0.72, 0.72, 0.7);
-      const steel = new THREE.MeshStandardMaterial({ color: 0x6b7072, metalness: 0.6, roughness: 0.6 });
-      const wood = new THREE.MeshStandardMaterial({ map: woodSurface.map, normalMap: woodSurface.normalMap, roughness: 0.85 });
+      const steel = standard({ color: 0x6b7072, metalness: 0.6, roughness: 0.6 });
+      const doorPaint = standard({ color: 0x4d5739, metalness: 0.35, roughness: 0.6 });
+      const doorPlate = standard({ map: treadPlateSurface.map, normalMap: treadPlateSurface.normalMap, metalness: 0.35, roughness: 0.55 });
+      const darkSteel = standard({ color: 0x2f3234, metalness: 0.6, roughness: 0.45 });
+      // Indoors (lit mostly by the lamp, see indoorShader)
+      const concreteIn = indoor(concrete.clone());
+      const darkConcreteIn = indoor(darkConcrete.clone());
+      darkConcreteIn.normalScale.set(0.2, 0.2);          // (the lamp shines right across the ceiling: keep its pores subtle)
+      const woodIn = indoor(standard({ map: woodSurface.map, normalMap: woodSurface.normalMap, roughness: 0.85 }));
+      const steelIn = indoor(steel.clone());
+      const safetyYellow = indoor(standard({ color: 0xc9a227, roughness: 0.7 }));
+      const canvasIn = indoor(standard({ color: 0x5b6846, roughness: 0.95 }));
+      const blanketIn = indoor(standard({ color: 0x7a3b2c, roughness: 0.95 }));
+      const plasticBlue = indoor(standard({ color: 0x3a7bbf, roughness: 0.3 }));
+      const plasticWhite = indoor(standard({ color: 0xdedbd2, roughness: 0.5 }));
+      const plasticGreen = indoor(standard({ color: 0x2e8b45, roughness: 0.5 }));
+      const paintRed = indoor(standard({ color: 0xa5211b, roughness: 0.4, metalness: 0.2 }));
+      const blackIn = indoor(standard({ color: 0x1b1c1d, roughness: 0.6 }));
+      const tinIn = indoor(standard({ color: 0x9a9c98, metalness: 0.6, roughness: 0.4 }));
+      const canLabels = [indoor(standard({ color: 0x9b3b2a, roughness: 0.6 })), indoor(standard({ color: 0x3f6b3a, roughness: 0.6 })), tinIn];
+      const glow = standard({ color: 0x302010, emissive: 0xffc070, emissiveIntensity: 6 });
 
-      const w = SHELTER.width / 2, d = SHELTER.depth / 2;
-      const t = SHELTER.wall, h = SHELTER.height, door = SHELTER.doorWidth / 2;
-      const doorHeight = 2.2;
+      // Add a box by where its sides are (x0…x1, y0…y1, z0…z1), from the room's middle and the grass
+      const slab = (material, x0, x1, y0, y1, z0, z1, tile) =>
+        P.part(texturedBoxGeometry(x1 - x0, y1 - y0, z1 - z0, tile), material, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+      const box = (x0, x1, z0, z1) => ({ minX: SHELTER.x + x0, maxX: SHELTER.x + x1, minZ: SHELTER.z + z0, maxZ: SHELTER.z + z1 });
+      const cylinder = (material, radius, height, x, y, z, rx = 0, rz = 0, sides = 12) =>
+        P.part(new THREE.CylinderGeometry(radius, radius, height, sides), material, x, y, z, rx, 0, rz);
 
-      // Each wall as [minX, maxX, minZ, maxZ] relative to the shelter's centre. The door is a gap in the front (+Z) wall.
+      const W = SHELTER.width / 2, D = SHELTER.depth / 2, t = SHELTER.wall;
+      const s = SHELTER.stairHalf, c = SHELTER.curb;
+      const floorY = -SHELTER.floor, ceilingY = floorY + SHELTER.ceiling, doorTop = floorY + 2.1;
+
+      // ---- The room and the stairwell, underground. Each wall as [x0, x1, z0, z1]; the doorway is a gap in the front one.
       const walls = [
-        [-w, w, -d, -d + t],          // back wall
-        [-w, -w + t, -d, d],          // left wall
-        [w - t, w, -d, d],            // right wall
-        [-w, -door, d - t, d],        // front wall, left of the door
-        [door, w, d - t, d],          // front wall, right of the door
+        [-W, W, -D, -D + t],                 // back wall
+        [-W, -W + t, -D, D],                 // left wall
+        [W - t, W, -D, D],                   // right wall
+        [-W, -s, D - t, D],                  // front wall, left of the doorway
+        [s, W, D - t, D],                    // front wall, right of the doorway
+        [-s - c, -s, D, SHELTER.front],      // the stairwell's two sides
+        [s, s + c, D, SHELTER.front],
       ];
-      for (const [minX, maxX, minZ, maxZ] of walls) {
-        const wall = texturedBox(maxX - minX, h, maxZ - minZ, concrete);
-        wall.position.set((minX + maxX) / 2, h / 2, (minZ + maxZ) / 2);
-        group.add(wall);
-        colliders.push({ minX: SHELTER.x + minX, maxX: SHELTER.x + maxX, minZ: SHELTER.z + minZ, maxZ: SHELTER.z + maxZ });
+      for (const [x0, x1, z0, z1] of walls) {
+        slab(concreteIn, x0, x1, floorY - 0.2, -0.05, z0, z1);
+        bunkerColliders.push(box(x0, x1, z0, z1));
       }
+      slab(concreteIn, -s, s, doorTop, -0.05, D - t, D);                          // over the doorway
+      slab(darkConcreteIn, -W, W, floorY - 0.2, floorY, -D, D);                   // floor
+      slab(darkConcreteIn, -s - c, s + c, floorY - 0.2, floorY, D, SHELTER.front); // the bottom of the stairwell
+      slab(darkConcreteIn, -W, W, ceilingY, -0.05, -D, D);                        // ceiling (the grass grows on top of it)
+      slab(darkConcreteIn, -s - c, s + c, -0.25, -0.05, D, SHELTER.back);         // the low roof over the last few steps
 
-      const lintel = texturedBox(door * 2, h - doorHeight, t, concrete);       // wall above the door
-      lintel.position.set(0, doorHeight + (h - doorHeight) / 2, d - t / 2);
-      group.add(lintel);
-
-      const roof = texturedBox(SHELTER.width + 0.8, 0.35, SHELTER.depth + 0.8, darkConcrete);
-      roof.position.y = h + 0.175;
-      group.add(roof);
-      const floor = texturedBox(SHELTER.width, 0.12, SHELTER.depth, darkConcrete);
-      floor.position.y = 0.04;
-      group.add(floor);
-      const footing = texturedBox(SHELTER.width + 0.3, 0.3, SHELTER.depth + 0.3, darkConcrete);   // base slab poking out of the soil
-      footing.position.y = -0.1;
-      group.add(footing);
-
-      // Steel door frame and the heavy door, swung open flat against the front wall
-      for (const x of [-door - 0.04, door + 0.04]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, doorHeight, t + 0.06), steel);
-        post.position.set(x, doorHeight / 2, d - t / 2);
-        group.add(post);
+      // The steps: solid concrete, each with a yellow safety edge
+      const rise = SHELTER.floor / SHELTER.steps;
+      const run = (SHELTER.stairTop - SHELTER.stairBottom) / (SHELTER.steps - 1);
+      for (let k = 1; k < SHELTER.steps; k++) {
+        const top = -k * rise, edge = SHELTER.stairTop - k * run;
+        slab(concreteIn, -s, s, floorY - 0.1, top, edge, edge + run);
+        slab(safetyYellow, -s + 0.03, s - 0.03, top - 0.004, top + 0.008, edge - 0.004, edge + 0.07);
       }
-      const head = new THREE.Mesh(new THREE.BoxGeometry(door * 2 + 0.16, 0.08, t + 0.06), steel);
-      head.position.set(0, doorHeight, d - t / 2);
-      group.add(head);
-      const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(door * 2 - 0.05, doorHeight - 0.05, 0.06), steel);
-      doorPanel.position.set(door + door - 0.02 + 0.04, (doorHeight - 0.05) / 2, d + 0.06);
-      group.add(doorPanel);
+      // A handrail down the left-hand wall, on three brackets
+      const rail = (z, lift = 0.9) => V3(-s + 0.07, stairHeight(z) + lift, z);
+      P.strut(rail(5.6), rail(3.75), 0.022, steelIn);
+      for (const z of [5.4, 4.6, 3.85]) P.strut(rail(z), rail(z).setX(-s), 0.014, steelIn);
 
-      // Sign and a green emergency lamp over the door
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.65), new THREE.MeshStandardMaterial({ map: createSignTexture(), roughness: 0.6 }));
-      sign.position.set(0, doorHeight + 0.42, d + 0.015);
-      group.add(sign);
-      const lampMaterial = new THREE.MeshStandardMaterial({ color: 0x103018, emissive: 0x44ff77, emissiveIntensity: 3 });
-      const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.14, 16), lampMaterial);
-      beacon.rotation.x = Math.PI / 2;
-      beacon.position.set(0, h - 0.06, d + 0.08);
-      group.add(beacon);
-      const beaconLight = new THREE.PointLight(0x55ff88, 1.2, 6, 2);
-      beaconLight.position.set(0, h + 0.2, d + 1.2);
-      group.add(beaconLight);
+      // A steel frame round the doorway, and the heavy inner door, swung open flat against the wall
+      slab(steelIn, -s - 0.1, -s, floorY, doorTop + 0.1, D - t - 0.04, D - t + 0.01);
+      slab(steelIn, s, s + 0.1, floorY, doorTop + 0.1, D - t - 0.04, D - t + 0.01);
+      slab(steelIn, -s - 0.1, s + 0.1, doorTop, doorTop + 0.1, D - t - 0.04, D - t + 0.01);
+      slab(steelIn, s + 0.12, s + 1.72, floorY + 0.03, doorTop - 0.03, D - t - 0.14, D - t - 0.05);
+      P.part(new THREE.TorusGeometry(0.16, 0.018, 8, 24), steelIn, s + 0.9, floorY + 1.1, D - t - 0.2);   // its locking wheel
+      slab(steelIn, s + 0.74, s + 1.06, floorY + 1.09, floorY + 1.11, D - t - 0.21, D - t - 0.19);
+      slab(steelIn, s + 0.89, s + 0.91, floorY + 0.94, floorY + 1.26, D - t - 0.21, D - t - 0.19);
+      cylinder(steelIn, 0.03, 0.07, s + 0.9, floorY + 1.1, D - t - 0.17, Math.PI / 2);
+      for (const y of [0.35, 1.05, 1.75]) cylinder(darkSteel, 0.03, 0.2, s + 0.1, floorY + y, D - t - 0.1);
 
-      // Inside: a wooden bench and a warm caged bulb
-      const bench = texturedBox(SHELTER.width - 1.2, 0.08, 0.45, wood, 1.5);
-      bench.position.set(0, 0.48, -d + t + 0.3);
-      group.add(bench);
-      for (const x of [-w + 1, 0, w - 1]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.4), wood);
-        leg.position.set(x, 0.24, -d + t + 0.3);
-        group.add(leg);
+      // A long wooden bench along the back wall
+      slab(woodIn, -3, 3, floorY + 0.42, floorY + 0.47, -D + t + 0.05, -D + t + 0.5, 1.5);
+      for (const x of [-2.8, -0.95, 0.95, 2.8]) slab(woodIn, x - 0.03, x + 0.03, floorY, floorY + 0.42, -D + t + 0.08, -D + t + 0.46, 1.5);
+      bunkerColliders.push(box(-3, 3, -D, -D + t + 0.5));
+
+      // Bunk beds on the left wall
+      const bx0 = -W + t + 0.05, bx1 = bx0 + 0.75;
+      for (const x of [bx0 + 0.025, bx1 - 0.025]) for (const z of [-0.98, 0.98]) slab(steelIn, x - 0.025, x + 0.025, floorY, floorY + 1.75, z - 0.025, z + 0.025);
+      for (const y of [0.32, 1.28]) {
+        slab(steelIn, bx0, bx1, floorY + y, floorY + y + 0.05, -1.0, 1.0);
+        slab(canvasIn, bx0 + 0.03, bx1 - 0.03, floorY + y + 0.05, floorY + y + 0.17, -0.95, 0.95);
+        slab(plasticWhite, bx0 + 0.12, bx1 - 0.12, floorY + y + 0.17, floorY + y + 0.24, -0.9, -0.62);   // pillow
       }
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8),
-        new THREE.MeshStandardMaterial({ color: 0x302010, emissive: 0xffc070, emissiveIntensity: 6 }));
-      bulb.position.set(0, h - 0.2, 0);
-      group.add(bulb);
-      const lamp = new THREE.PointLight(0xffc98a, 6, 10, 2);
-      lamp.position.set(0, h - 0.35, 0);
+      slab(blanketIn, bx0 + 0.02, bx1 + 0.02, floorY + 0.37, floorY + 0.5, -0.35, 0.93);                  // a blanket on the lower bunk
+      bunkerColliders.push(box(-W, bx1 + 0.05, -1.03, 1.03));
+
+      // Steel shelves of supplies on the right wall
+      const sx0 = W - t - 0.5, sx1 = W - t - 0.02, sz0 = -1.6, sz1 = 1.0;
+      for (const x of [sx0 + 0.02, sx1 - 0.02]) for (const z of [sz0 + 0.02, sz1 - 0.02]) slab(steelIn, x - 0.02, x + 0.02, floorY, floorY + 1.9, z - 0.02, z + 0.02);
+      const shelfY = [0.12, 0.6, 1.08, 1.56].map((y) => floorY + y);
+      for (const y of shelfY) slab(steelIn, sx0, sx1, y - 0.03, y, sz0, sz1);
+      const midX = (sx0 + sx1) / 2;
+      for (let i = 0; i < 6; i++) {            // bottom shelf: water jugs
+        const z = sz0 + 0.2 + i * 0.27;
+        slab(plasticBlue, midX - 0.12, midX + 0.12, shelfY[0], shelfY[0] + 0.3, z - 0.12, z + 0.12);
+        cylinder(plasticWhite, 0.03, 0.04, midX, shelfY[0] + 0.32, z);
+      }
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 9; j++) {   // next shelf: tins of food
+        cylinder(canLabels[(i + j) % 3], 0.042, 0.11, sx0 + 0.1 + i * 0.13, shelfY[1] + 0.056, sz0 + 0.14 + j * 0.27, 0, 0, 10);
+      }
+      // a first-aid kit (with a green cross), a radio and a flashlight
+      slab(plasticWhite, midX - 0.1, midX + 0.1, shelfY[2], shelfY[2] + 0.2, sz0 + 0.15, sz0 + 0.5);
+      slab(plasticGreen, midX - 0.103, midX - 0.099, shelfY[2] + 0.085, shelfY[2] + 0.115, sz0 + 0.27, sz0 + 0.38);
+      slab(plasticGreen, midX - 0.103, midX - 0.099, shelfY[2] + 0.045, shelfY[2] + 0.155, sz0 + 0.31, sz0 + 0.34);
+      slab(blackIn, midX - 0.09, midX + 0.09, shelfY[2], shelfY[2] + 0.16, sz0 + 0.8, sz0 + 1.12);
+      cylinder(tinIn, 0.03, 0.02, midX - 0.1, shelfY[2] + 0.08, sz0 + 0.9, 0, Math.PI / 2);
+      P.strut(V3(midX + 0.05, shelfY[2] + 0.16, sz0 + 1.08), V3(midX + 0.05, shelfY[2] + 0.5, sz0 + 1.0), 0.004, tinIn);
+      cylinder(blackIn, 0.025, 0.22, midX, shelfY[2] + 0.025, sz0 + 1.6, Math.PI / 2);
+      // top shelf: folded blankets and a spare lantern
+      slab(blanketIn, midX - 0.18, midX + 0.18, shelfY[3], shelfY[3] + 0.12, sz0 + 0.1, sz0 + 0.55);
+      slab(canvasIn, midX - 0.18, midX + 0.18, shelfY[3] + 0.12, shelfY[3] + 0.24, sz0 + 0.1, sz0 + 0.55);
+      cylinder(darkSteel, 0.07, 0.2, midX, shelfY[3] + 0.1, sz0 + 1.4);
+      bunkerColliders.push(box(sx0 - 0.05, W, sz0 - 0.05, sz1 + 0.05));
+
+      // A water barrel, some crates and a fire extinguisher by the door
+      cylinder(plasticBlue, 0.3, 0.85, 3.25, floorY + 0.425, 2.15, 0, 0, 20);
+      cylinder(plasticWhite, 0.06, 0.03, 3.33, floorY + 0.86, 2.05);
+      bunkerColliders.push(box(2.9, W, 1.8, D));
+      slab(woodIn, -3.62, -3.02, floorY, floorY + 0.5, 1.95, 2.6, 1.5);
+      P.part(texturedBoxGeometry(0.45, 0.42, 0.45, 1.5), woodIn, -3.3, floorY + 0.71, 2.25, 0, 0.35, 0);
+      bunkerColliders.push(box(-W, -2.95, 1.9, D));
+      cylinder(paintRed, 0.08, 0.48, -1.2, floorY + 0.24, 2.5, 0, 0, 14);
+      cylinder(blackIn, 0.04, 0.1, -1.2, floorY + 0.53, 2.5);
+      P.pipe([V3(-1.17, floorY + 0.55, 2.5), V3(-1.1, floorY + 0.45, 2.5), V3(-1.1, floorY + 0.15, 2.5)], 0.012, blackIn);
+
+      // A small table with a lantern on it, and two stools
+      const tx = -1.4, tz = 0.2;
+      slab(woodIn, tx - 0.45, tx + 0.45, floorY + 0.72, floorY + 0.76, tz - 0.3, tz + 0.3, 1.5);
+      for (const dx of [-0.4, 0.4]) for (const dz of [-0.25, 0.25]) slab(woodIn, tx + dx - 0.025, tx + dx + 0.025, floorY, floorY + 0.72, tz + dz - 0.025, tz + dz + 0.025, 1.5);
+      cylinder(darkSteel, 0.07, 0.03, tx + 0.15, floorY + 0.775, tz);
+      P.part(new THREE.CylinderGeometry(0.05, 0.05, 0.14, 12), glow, tx + 0.15, floorY + 0.86, tz);
+      cylinder(darkSteel, 0.06, 0.02, tx + 0.15, floorY + 0.94, tz);
+      P.part(new THREE.TorusGeometry(0.05, 0.006, 6, 16, Math.PI), darkSteel, tx + 0.15, floorY + 0.95, tz);
+      for (const dz of [-0.68, 0.68]) {
+        cylinder(woodIn, 0.17, 0.04, tx, floorY + 0.45, tz + dz, 0, 0, 16);
+        for (let k = 0; k < 3; k++) {
+          const a = k * 2.094 + 0.5;
+          P.strut(V3(tx + Math.cos(a) * 0.12, floorY + 0.43, tz + dz + Math.sin(a) * 0.12), V3(tx + Math.cos(a) * 0.16, floorY, tz + dz + Math.sin(a) * 0.16), 0.015, woodIn);
+        }
+      }
+      bunkerColliders.push(box(tx - 0.5, tx + 0.5, tz - 0.35, tz + 0.35));
+
+      // A poster on the back wall, above the bench
+      const poster = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.825), indoor(standard({ map: createPosterTexture(), roughness: 0.9 })));
+      poster.position.set(0.9, floorY + 1.45, -D + t + 0.01);
+      group.add(poster);
+
+      // A caged bulb in the middle of the ceiling, and the lamp light it gives
+      cylinder(blackIn, 0.006, 0.12, 0, ceilingY - 0.06, 0);
+      cylinder(darkSteel, 0.03, 0.06, 0, ceilingY - 0.14, 0);
+      P.part(new THREE.SphereGeometry(0.06, 12, 8), glow, 0, ceilingY - 0.22, 0);
+      for (const y of [-0.17, -0.3]) P.part(new THREE.TorusGeometry(0.085, 0.005, 6, 20), steelIn, 0, ceilingY + y, 0, Math.PI / 2);
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 2;
+        P.strut(V3(Math.cos(a) * 0.085, ceilingY - 0.15, Math.sin(a) * 0.085), V3(Math.cos(a) * 0.085, ceilingY - 0.31, Math.sin(a) * 0.085), 0.005, steelIn);
+      }
+      const lamp = new THREE.PointLight(0xffc98a, 22, 12, 2);
+      lamp.position.set(0, ceilingY - 0.32, 0);
       group.add(lamp);
 
-      // A vent pipe on the roof
-      const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.9, 12), steel);
-      vent.position.set(w - 1, h + 0.75, -d + 1);
-      group.add(vent);
+      // Two air vents: a pipe through the roof with a rain cap up on the grass, and a grille down in the room
+      for (const vx of [-3.1, 3.1]) {
+        const vz = -2.2;
+        cylinder(steel, 0.09, 1.0, vx, 0.42, vz);
+        cylinder(steel, 0.11, 0.04, vx, 0.9, vz);
+        cylinder(steel, 0.21, 0.04, vx, 0.98, vz, 0, 0, 16);
+        P.part(new THREE.ConeGeometry(0.22, 0.1, 16), steel, vx, 1.05, vz);
+        cylinder(steelIn, 0.09, 0.45, vx, ceilingY - 0.22, vz);
+        P.part(new THREE.CylinderGeometry(0.14, 0.1, 0.06, 16), steelIn, vx, ceilingY - 0.46, vz);
+        colliders.push(box(vx - 0.15, vx + 0.15, vz - 0.15, vz + 0.15));
+      }
 
-      return { group, beaconMaterial: lampMaterial };
+      // ---- The entrance, up on the grass: a concrete curb round the opening, taller at the back, that the doors lie on
+      function curbGeometry(x0, x1, z0, z1, bottom) {     // a box whose top follows the slope of the shut doors
+        const geometry = texturedBoxGeometry(x1 - x0, lidHeight(z0) - bottom, z1 - z0);
+        const position = geometry.attributes.position;
+        for (let i = 0; i < position.count; i++) {
+          const z = position.getZ(i) + (z0 + z1) / 2;
+          position.setXYZ(i, position.getX(i) + (x0 + x1) / 2, position.getY(i) > 0 ? lidHeight(z) : bottom, z);
+        }
+        geometry.computeVertexNormals();
+        return geometry;
+      }
+      P.part(curbGeometry(-s - c, -s, SHELTER.back, SHELTER.front, -0.3), concrete);          // the sides
+      P.part(curbGeometry(s, s + c, SHELTER.back, SHELTER.front, -0.3), concrete);
+      P.part(curbGeometry(-s, s, SHELTER.stairTop, SHELTER.front, -0.3), concrete);           // the low front edge
+      slab(concrete, -s - c, s + c, -0.25, SHELTER.high + 0.17, SHELTER.back, HATCH.z0);     // the tall back wall
+      slab(darkConcrete, -s - c - 0.06, s + c + 0.06, SHELTER.high + 0.17, SHELTER.high + 0.25, SHELTER.back - 0.06, HATCH.z0 + 0.06);
+      slab(darkConcrete, -s - c - 0.3, s + c + 0.3, -0.2, 0.03, SHELTER.front, SHELTER.front + 0.9);   // a concrete step in front
+      colliders.push(box(-s - c - 0.3, -s, SHELTER.back, SHELTER.front));    // (wide enough for the doors standing open)
+      colliders.push(box(s, s + c + 0.3, SHELTER.back, SHELTER.front));
+      colliders.push(box(-s - c - 0.3, s + c + 0.3, SHELTER.back, HATCH.z0));
+      carColliders.push(box(-s, s, HATCH.z0, SHELTER.front));
+
+      // A green lamp on top of the back wall, so you can find the shelter in the dark
+      const lampMaterial = standard({ color: 0x103018, emissive: 0x44ff77, emissiveIntensity: 3 });
+      cylinder(darkSteel, 0.13, 0.06, 0, SHELTER.high + 0.28, SHELTER.back + c / 2, 0, 0, 16);
+      P.part(new THREE.SphereGeometry(0.11, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), lampMaterial, 0, SHELTER.high + 0.31, SHELTER.back + c / 2);
+      const beaconLight = new THREE.PointLight(0x55ff88, 1.2, 6, 2);
+      beaconLight.position.set(0, SHELTER.high + 0.6, SHELTER.back + 1.2);
+      group.add(beaconLight);
+
+      // The sign, on two posts beside the doors
+      const sign = new THREE.Group();
+      sign.position.set(2.7, 0, 5.2);
+      sign.rotation.y = 0.3;
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(2, 0.5), standard({ map: createSignTexture(), roughness: 0.6 }));
+      face.position.set(0, 1.55, 0.02);
+      const backing = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.54, 0.03), steel);
+      backing.position.set(0, 1.55, 0);
+      sign.add(face, backing);
+      for (const px of [-0.8, 0.8]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.85, 10), steel);
+        post.position.set(px, 0.92, -0.04);
+        sign.add(post);
+        const x = 2.7 + px * Math.cos(0.3), z = 5.2 - px * Math.sin(0.3);
+        colliders.push(box(x - 0.1, x + 0.1, z - 0.1, z + 0.1));
+      }
+      group.add(sign);
+
+      P.finish();
+
+      // ---- The two doors. They lie on a tilted frame along the slope; each one swings up on hinges along its outer edge.
+      const lidRun = SHELTER.front - HATCH.z0, lidRise = SHELTER.high - SHELTER.low;
+      const length = Math.hypot(lidRun, lidRise);
+      const lid = new THREE.Group();
+      lid.position.set(0, SHELTER.low, SHELTER.front);     // the front edge; the frame's -Z runs up the slope
+      lid.rotation.x = Math.atan2(lidRise, lidRun);
+      group.add(lid);
+      const leaves = [];
+      const width = s + c;
+      for (const side of [-1, 1]) {
+        const hinge = new THREE.Group();
+        hinge.position.x = side * width;
+        lid.add(hinge);
+        const L = createPartCollector(hinge);
+        const w = width - 0.006, inward = -side, mid = inward * w / 2;
+        L.part(texturedBoxGeometry(w, 0.05, length, 0.5), doorPlate, mid, 0.025, -length / 2);
+        // a raised rim round the edges
+        L.part(texturedBoxGeometry(w, 0.03, 0.05), doorPaint, mid, 0.065, -0.025);
+        L.part(texturedBoxGeometry(w, 0.03, 0.05), doorPaint, mid, 0.065, -length + 0.025);
+        L.part(texturedBoxGeometry(0.05, 0.03, length), doorPaint, inward * 0.025, 0.065, -length / 2);
+        L.part(texturedBoxGeometry(0.05, 0.03, length), doorPaint, inward * (w - 0.025), 0.065, -length / 2);
+        // two stiffeners underneath (only over the opening, clear of the curb)
+        for (const z of [-length * 0.33, -length * 0.67]) L.part(texturedBoxGeometry(w - c - 0.05, 0.05, 0.06), doorPaint, inward * (c + 0.02 + (w - c - 0.05) / 2), -0.025, z);
+        // three hinges, and a handle by the middle
+        for (const z of [-0.35, -length / 2, -length + 0.35]) {
+          L.part(new THREE.CylinderGeometry(0.03, 0.03, 0.22, 10), darkSteel, 0, 0.03, z, Math.PI / 2);
+          L.part(texturedBoxGeometry(0.45, 0.012, 0.09), darkSteel, inward * 0.24, 0.056, z);
+        }
+        const hx = inward * (w - 0.17);
+        L.pipe([V3(hx, 0.05, -length / 2 - 0.14), V3(hx, 0.12, -length / 2 - 0.1), V3(hx, 0.12, -length / 2 + 0.1), V3(hx, 0.05, -length / 2 + 0.14)], 0.014, darkSteel);
+        L.finish();
+        leaves.push({ hinge, side, lag: side < 0 ? 0 : 0.15, open: false });
+      }
+
+      return { group, beaconMaterial: lampMaterial, leaves, doorsOpen: 0, doorTarget: 0 };
     }
     const shelter = createShelter();
     scene.add(shelter.group);
+
+    // Open the doors when you come near them on foot (or head back up the steps); drop them shut behind you once
+    // you're down in the room, or when you go away
+    function updateShelterDoors(dt) {
+      if (game.paused) return;
+      const p = player.position;
+      const x = p.x - SHELTER.x, z = p.z - SHELTER.z;
+      const onFoot = game.state === 'playing' && !car.occupied && !heli.occupied && !eject.active && !boarding.active;
+      if (!onFoot) shelter.doorTarget = 0;
+      else if (isUnderground(p)) {
+        if (z > SHELTER.depth / 2 - 0.1) shelter.doorTarget = 1;           // on the steps
+        else if (z < SHELTER.depth / 2 - 0.9) shelter.doorTarget = 0;      // in the room
+      } else {
+        const distance = Math.hypot(x, z - SHELTER.front);
+        if (distance < 9) shelter.doorTarget = 1;
+        else if (distance > 11) shelter.doorTarget = 0;
+      }
+      const was = shelter.doorsOpen;
+      const speed = shelter.doorTarget > was ? 0.75 : 1.1;                  // they swing open in ~1.3 s and fall shut a bit faster
+      shelter.doorsOpen = clamp(was + Math.sign(shelter.doorTarget - was) * speed * dt, 0, 1);
+      sharedUniforms.uBunkerDoors.value = shelter.doorsOpen;
+      const near = Math.hypot(x, z - SHELTER.front) < 16 || isUnderground(p);
+      if (was === 0 && shelter.doorsOpen > 0 && near) playHatchCreak();
+      // They rattle on their hinges when the tornado's winds reach them
+      const gust = clamp((tornadoKmhAt(SHELTER_DOOR.x, SHELTER_DOOR.z) - 70) / 150, 0, 1);
+      for (const leaf of shelter.leaves) {
+        const k = clamp(shelter.doorsOpen * 1.15 - leaf.lag, 0, 1);       // the left door leads, the right one follows
+        const eased = k * k * (3 - 2 * k);
+        const rattle = eased > 0.9 ? gust * 0.06 * Math.sin(time * 19 + leaf.side * 1.7) : 0;
+        leaf.hinge.rotation.z = -leaf.side * (eased * DOOR_SWING + rattle);
+        if (leaf.open && eased === 0 && near) playDoorSound(true, true);    // clang!
+        leaf.open = eased > 0;
+      }
+    }
 
 
     // =====================================================================
@@ -3352,10 +3682,12 @@
           varying float vAlpha;
           varying vec3 vWorld;
           void main() {
-            // no rain inside the shelter
-            if (abs(vWorld.x - ${f(SHELTER.x)}) < ${f(SHELTER.width / 2 + 0.4)} &&
-                abs(vWorld.z - ${f(SHELTER.z)}) < ${f(SHELTER.depth / 2 + 0.4)} &&
-                vWorld.y < ${f(SHELTER_FLOOR + SHELTER.height + 0.4)}) discard;
+            // no rain down in the shelter, or under its doors
+            vec3 toShelter = vWorld - vec3(${f(SHELTER.x)}, ${f(SHELTER_GROUND)}, ${f(SHELTER.z)});
+            if (abs(toShelter.x) < ${f(SHELTER.width / 2 + 0.4)} && toShelter.z > ${f(-SHELTER.depth / 2 - 0.4)} &&
+                toShelter.z < ${f(SHELTER.front + 0.2)} && toShelter.y < 0.0) discard;
+            if (abs(toShelter.x) < ${f(SHELTER.stairHalf + SHELTER.curb + 0.1)} && toShelter.z > ${f(SHELTER.back - 0.1)} &&
+                toShelter.z < ${f(SHELTER.front + 0.1)} && toShelter.y < ${f(SHELTER.high + 0.2)}) discard;
             // ...or inside the SUV
             vec2 toCar = vWorld.xz - uCarPose.xy;
             float c = cos(uCarPose.z), s = sin(uCarPose.z);
@@ -3734,7 +4066,7 @@
       ring.geometry = new THREE.RingGeometry(radius - Math.max(0.6, radius * 0.02), radius, 96);
     }
     const shelterRing = flatRing(6.4, 7.2, 0x5dff7f, 0.85);
-    shelterRing.position.set(SHELTER.x, SHELTER_FLOOR + 0.5, SHELTER.z);
+    shelterRing.position.set(SHELTER.x, SHELTER_GROUND + 0.5, SHELTER.z);
     scene.add(shelterRing);
 
     // The player's body and a big arrow showing which way you face
@@ -4072,7 +4404,6 @@
     // Every shiny vehicle material, so the time of day can dim their reflections at night (section 24)
     const reflectiveMaterials = [];
     const vehicleReflections = createReflectionMap();
-    const ONE = new THREE.Vector3(1, 1, 1);
 
     // Small parts that never move are collected per material and merged into one mesh each,
     // so a vehicle made of hundreds of pieces is still only a few dozen things to draw.
@@ -4113,7 +4444,6 @@
       for (let i = 0; i < uv.count; i++) uv.setXY(i, 0, 1.9);
       return geometry;
     }
-    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 
     // The SUV's gull-wing front doors: their front and back edges (z) and sill (y), how thick they are, the
     // hinge line along the edge of the roof (x, y) that they lift up and out on, and how far they open (radians)
@@ -5904,8 +6234,18 @@
       return sat.strength > 0.3 ? Math.min(main, Math.hypot(player.position.x - sat.x, player.position.z - sat.z)) : main;
     }
 
+    // What you stand on at a spot: the field, the helipad, or the shelter's steps and floor (section 9)
     function groundHeightAt(position) {
-      return isNearShelter(position.x, position.z, -0.05) ? SHELTER_FLOOR + 0.1 : surfaceHeight(position.x, position.z);
+      const x = position.x - SHELTER.x, z = position.z - SHELTER.z;
+      if (Math.abs(x) < SHELTER.width / 2 + 0.5 && z > -SHELTER.depth / 2 - 0.5 && z < SHELTER.front + 0.5) {
+        const below = position.y < SHELTER_GROUND - 0.5;
+        // on the steps (from the grass you can only get onto them through the open doors)
+        if (Math.abs(x) < SHELTER.stairHalf && z > SHELTER.depth / 2 - SHELTER.wall - 0.1 && z < SHELTER.front + 0.05 &&
+            (below || z > HATCH.z0 - 0.05)) return SHELTER_GROUND + stairHeight(z);
+        if (!below) return SHELTER_GROUND;                                                     // on the grass over the room
+        if (Math.abs(x) < SHELTER.width / 2 && Math.abs(z) < SHELTER.depth / 2) return SHELTER_GROUND - SHELTER.floor;   // in the room
+      }
+      return surfaceHeight(position.x, position.z);
     }
 
     // Tornado wind speed (km/h) at a spot, not counting the ordinary storm breeze
@@ -6003,6 +6343,10 @@
       for (let s = 0; s < steps; s++) {
         player.position.x += dx / steps;
         player.position.z += dz / steps;
+        if (isUnderground(player.position)) {    // down in the shelter only its own walls are in the way
+          for (const box of bunkerColliders) pushOutOfBox(player.position, box, radius);
+          continue;
+        }
         for (const box of colliders) pushOutOfBox(player.position, box, radius);
         for (const tree of treeColliders) pushOutOfCircle(player.position, tree, radius);
         pushOutOfCar(player.position, radius);
@@ -6097,6 +6441,7 @@
     function carPointCollides(point, radius) {
       const startX = point.x, startZ = point.z;
       for (const box of colliders) pushOutOfBox(point, box, radius);
+      for (const box of carColliders) pushOutOfBox(point, box, radius);
       for (const tree of treeColliders) pushOutOfCircle(point, tree, radius);
       pushOutOfHeli(point, radius);
       car.position.x += point.x - startX;
@@ -6362,10 +6707,9 @@
 
     const heliDistance = () => Math.hypot(player.position.x - heli.position.x, player.position.z - heli.position.z);
 
-    // The ground under the skids: the pad, the field, the shelter's roof or the SUV's roof
+    // The ground under the skids: the pad, the field, the shelter's entrance or the SUV's roof
     function heliGround(x, z) {
-      let h = surfaceHeight(x, z);
-      if (isNearShelter(x, z, 1.0)) h = Math.max(h, SHELTER_FLOOR + SHELTER.height + 0.35);
+      let h = Math.max(surfaceHeight(x, z), shelterTopAt(x, z, 1.0));
       const dx = x - car.position.x, dz = z - car.position.z;
       const c = Math.cos(car.heading), s = Math.sin(car.heading);
       if (Math.abs(dx * c - dz * s) < CAR.halfWidth + 1.1 && Math.abs(dx * s + dz * c) < CAR.halfLength + 0.6) h = Math.max(h, car.position.y + 2.5);
@@ -6715,10 +7059,9 @@
     };
     const _ejectWind = new THREE.Vector2(), _ejectSeat = new THREE.Vector3();
 
-    // The ground the seat, the pilot and the falling parts land on: the field, the pad and the shelter's roof
+    // The ground the seat, the pilot and the falling parts land on: the field, the pad and the shelter's entrance
     function ejectionGround(x, z) {
-      const h = surfaceHeight(x, z);
-      return isNearShelter(x, z, 0) ? Math.max(h, SHELTER_FLOOR + SHELTER.height + 0.35) : h;
+      return Math.max(surfaceHeight(x, z), shelterTopAt(x, z, 0));
     }
 
     // The air the parachute (and the smoke) drift in: the tornado's winds and updraft, and the storm breeze
@@ -7159,6 +7502,36 @@
       outQuat.slerpQuaternions(k1.Q, k2.Q, u * u * (3 - 2 * u));
     }
 
+    // The storm shelter's rusty hinges creaking as its doors swing open
+    function playHatchCreak() {
+      if (!sound.ctx) return;
+      const ctx = sound.ctx, now = ctx.currentTime;
+      const saw = ctx.createOscillator();
+      saw.type = 'sawtooth';
+      saw.frequency.setValueAtTime(70, now);
+      saw.frequency.linearRampToValueAtTime(125, now + 0.4);
+      saw.frequency.linearRampToValueAtTime(80, now + 1.1);
+      const wobble = ctx.createOscillator();   // the stick-slip judder of a dry hinge
+      wobble.frequency.value = 13;
+      const wobbleDepth = ctx.createGain();
+      wobbleDepth.gain.value = 20;
+      wobble.connect(wobbleDepth).connect(saw.frequency);
+      const band = ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = 950;
+      band.Q.value = 5;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+      saw.connect(band).connect(gain).connect(sound.master);
+      saw.start(now);
+      wobble.start(now);
+      saw.stop(now + 1.25);
+      wobble.stop(now + 1.25);
+      playDoorSound(false);                    // and the latch letting go
+    }
+
     // Door sounds: the latch clicking open, and the thump of it slamming (deeper for the armoured SUV)
     function playDoorSound(slam, heavy) {
       if (!sound.ctx) return;
@@ -7453,7 +7826,7 @@
       game.hurtFlash = Math.max(0, game.hurtFlash - dt * 3);
 
       // Arrow pointing to the shelter, relative to where you're facing (0 = straight ahead)
-      const toX = SHELTER.x - player.position.x, toZ = SHELTER.z - player.position.z;
+      const toX = SHELTER_DOOR.x - player.position.x, toZ = SHELTER_DOOR.z - player.position.z;
       const forwardX = -Math.sin(player.yaw), forwardZ = -Math.cos(player.yaw);
       const rightX = Math.cos(player.yaw), rightZ = -Math.sin(player.yaw);
       const angle = Math.atan2(toX * rightX + toZ * rightZ, toX * forwardX + toZ * forwardZ);
@@ -7779,6 +8152,7 @@
       damageZone.position.set(tornado.position.x, tornado.position.y + 0.6, tornado.position.z);
       dangerZone.position.copy(damageZone.position);
       shelter.beaconMaterial.emissiveIntensity = 1.5 + 1.5 * (0.5 + 0.5 * Math.sin(time * 5));
+      updateShelterDoors(dt);
 
       // Hand the camera to the tornado shader so it can rebuild each pixel's ray
       const u = tornadoMaterial.uniforms;
@@ -7818,7 +8192,7 @@
     window.tornadoGame = {
       SETTINGS, storm, applyStorm, applyTimeOfDay, player, tornado, car, suv, game, switchView, renderer, scene, camera,
       composer, frame, simulate, grass, startGame, heli, chopper, helipad, HELI, HELIPAD, trees, dust, woodChunks, leafChunks, resetTrees, strikeLightning, openSettings, closeSettings, enterOrLeaveCar, toggleAnchors, keysDown, terrainHeight,
-      boarding, ejection, eject, pullEjectHandle,
+      boarding, ejection, eject, pullEjectHandle, shelter, SHELTER, SHELTER_GROUND, groundHeightAt, isInsideShelter, isUnderground,
     };
   </script>
 </body>
