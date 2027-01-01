@@ -593,12 +593,29 @@
     function rawTerrainHeight(x, z) {
       let h = Math.sin(x * 0.018 + 1.7) * Math.cos(z * 0.014 - 0.6) * 2.2
             + Math.sin(x * 0.043 - z * 0.031 + 0.4) * 0.8
-            + Math.sin(z * 0.071 + x * 0.012) * 0.35;
+            + Math.sin(z * 0.071 + x * 0.012) * 0.35
+            // ...and the small lumps and hollows of any real field
+            // (long enough for the ground's triangles to follow them, so the grass doesn't float)
+            + Math.sin(x * 0.17 + 1.3) * Math.sin(z * 0.14 + 0.4) * 0.22
+            + Math.sin(x * 0.21 - z * 0.17 + 2.1) * 0.09
+            + Math.sin(x * 0.12 + z * 0.26) * 0.06;
       const far = smoothstep(HILLS_START, HILLS_END, Math.hypot(x, z));
       h += far * (22 + 12 * Math.sin(Math.atan2(z, x + 0.0001) * 3 + 1) + 7 * Math.sin(x * 0.011 + z * 0.007));
       return h;
     }
     const SHELTER_GROUND = rawTerrainHeight(SHELTER.x, SHELTER.z);
+
+    // A worn farm track: two muddy wheel ruts with a strip of grass between them. It comes in from the east fence,
+    // passes a little way in front of where you start and ends at the storm shelter's door. Its middle line
+    // follows z = base + swing × tanh((x − middle) / bend), from x = end to the fence.
+    const TRACK = { base: 55.5, swing: 18, middle: -12, bend: 22, end: -40, ruts: 0.85 };
+    // How far a spot is across the track (metres, + on the north side), or Infinity if the track isn't there
+    function trackOffset(x, z) {
+      if (x < TRACK.end - 6 || x > SETTINGS.fieldHalfSize) return Infinity;
+      const t = Math.tanh((x - TRACK.middle) / TRACK.bend);
+      const slope = (TRACK.swing / TRACK.bend) * (1 - t * t);
+      return (z - (TRACK.base + TRACK.swing * t)) / Math.sqrt(1 + slope * slope);
+    }
 
     // The real height: the same, but flattened into a level pad around the shelter
     function terrainHeight(x, z) {
@@ -692,7 +709,10 @@
       float rawTerrainHeight(vec2 p) {
         float h = sin(p.x * 0.018 + 1.7) * cos(p.y * 0.014 - 0.6) * 2.2
                 + sin(p.x * 0.043 - p.y * 0.031 + 0.4) * 0.8
-                + sin(p.y * 0.071 + p.x * 0.012) * 0.35;
+                + sin(p.y * 0.071 + p.x * 0.012) * 0.35
+                + sin(p.x * 0.17 + 1.3) * sin(p.y * 0.14 + 0.4) * 0.22
+                + sin(p.x * 0.21 - p.y * 0.17 + 2.1) * 0.09
+                + sin(p.x * 0.12 + p.y * 0.26) * 0.06;
         float far = smoothstep(${f(HILLS_START)}, ${f(HILLS_END)}, length(p));
         h += far * (22.0 + 12.0 * sin(atan(p.y, p.x + 0.0001) * 3.0 + 1.0) + 7.0 * sin(p.x * 0.011 + p.y * 0.007));
         return h;
@@ -751,6 +771,14 @@
         vec3 tint = vec3(mix(0.72, 1.18, big));
         return mix(tint, tint * vec3(1.18, 1.04, 0.72), dry);
       }
+      // The farm track (see trackOffset): x = how far across it p is, y = 1 where the track is, 0 past its ends
+      vec2 farmTrack(vec2 p) {
+        float t = tanh((p.x - ${f(TRACK.middle)}) / ${f(TRACK.bend)});
+        float slope = ${f(TRACK.swing / TRACK.bend)} * (1.0 - t * t);
+        float across = (p.y - ${f(TRACK.base)} - ${f(TRACK.swing)} * t) / sqrt(1.0 + slope * slope);
+        float there = smoothstep(${f(TRACK.end - 6)}, ${f(TRACK.end + 2)}, p.x) * (1.0 - smoothstep(${f(SETTINGS.fieldHalfSize - 1)}, ${f(SETTINGS.fieldHalfSize)}, p.x));
+        return vec2(across, there);
+      }
     `;
 
 
@@ -792,6 +820,7 @@
       uVortex: { value: new THREE.Vector4() },             // multiple-vortex whirls (see tornadoWind)
       uSatellite: { value: new THREE.Vector4() },          // the satellite tornado's winds
       uBunkerDoors: { value: 0 },                          // how far the storm shelter's doors are open (0..1)
+      uWet: { value: 0.6 },                                // how soaked the ground is (0..1): darker soil, water in the ruts
     };
 
 
@@ -888,17 +917,103 @@
       };
     }
 
-    // Grassy soil seen from a distance (each tile covers 6 x 6 m of ground)
-    const groundSurface = createSurface(512, 3, (u, v, out) => {
-      const clumps = tileFbm(u, v, 16, 16, 4, 11);
-      const fine = tileFbm(u, v, 128, 128, 2, 23);
-      const soil = smoothstep(0.64, 0.78, tileFbm(u, v, 4, 4, 4, 37));  // bare muddy patches
-      const g = 0.78 + 0.34 * clumps;
-      const soilMix = soil * 0.5;
-      out[0] = lerp((0.21 + 0.08 * fine) * g, 0.3 + 0.08 * fine, soilMix);
-      out[1] = lerp((0.31 + 0.1 * fine) * g, 0.24 + 0.06 * fine, soilMix);
-      out[2] = lerp((0.1 + 0.04 * fine) * g, 0.17 + 0.05 * fine, soilMix);
-      out[3] = clumps * 0.6 + fine * 0.4;
+    // Paints a texture with canvas strokes (blades, straw, pebbles…), each also drawn over the opposite edge when it
+    // crosses one, so the texture tiles without seams. Its brightness doubles as the bump height for the normal map.
+    function createStrokeSurface(size, bumpStrength, seed, paint) {
+      const [canvas, ctx] = makeCanvas(size, size);
+      const rnd = makeRandom(seed);
+      const wrapped = (x, y, reach, draw) => {
+        for (const ox of [-size, 0, size]) for (const oy of [-size, 0, size]) {
+          if (x + ox > -reach && x + ox < size + reach && y + oy > -reach && y + oy < size + reach) draw(x + ox, y + oy);
+        }
+      };
+      ctx.lineCap = 'round';
+      paint(ctx, size, rnd, wrapped);
+      const pixels = ctx.getImageData(0, 0, size, size).data;
+      const height = new Float32Array(size * size);
+      for (let i = 0; i < size * size; i++) height[i] = (pixels[i * 4] * 0.3 + pixels[i * 4 + 1] * 0.55 + pixels[i * 4 + 2] * 0.15) / 255;
+      const map = new THREE.CanvasTexture(canvas);
+      map.flipY = false;                        // (so it lines up with the normal map)
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      return { map, normalMap: heightToNormalMap(height, size, bumpStrength) };
+    }
+    // Draws `count` blades (or straws): curved strokes from a random spot, leaning `angle` ± `spread` radians
+    function drawBlades(ctx, size, rnd, wrapped, count, length, width, angle, spread, color) {
+      for (let i = 0; i < count; i++) {
+        const x = rnd() * size, y = rnd() * size;
+        const L = lerp(length[0], length[1], rnd());
+        const a = angle + (rnd() + rnd() + rnd() - 1.5) * spread;
+        const curl = (rnd() - 0.5) * 0.9;
+        const ex = Math.cos(a) * L, ey = Math.sin(a) * L;
+        const cx = ex * 0.5 - ey * curl * 0.5, cy = ey * 0.5 + ex * curl * 0.5;
+        ctx.strokeStyle = color();
+        ctx.lineWidth = lerp(width[0], width[1], rnd());
+        wrapped(x, y, L, (px, py) => {
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.quadraticCurveTo(px + cx, py + cy, px + ex, py + ey);
+          ctx.stroke();
+        });
+      }
+    }
+
+    // A grass meadow seen from a few metres up and further (each tile covers 3 x 3 m): layers of blades, darkest
+    // underneath, combed over by the storm's breeze, with some dead ones and a few seed heads
+    const grassCanopySurface = createStrokeSurface(512, 2.2, 31, (ctx, S, rnd, wrapped) => {
+      ctx.fillStyle = '#1b2410';
+      ctx.fillRect(0, 0, S, S);
+      const lean = Math.atan2(BREEZE.y, BREEZE.x);
+      const hsl = (h0, h1, s0, s1, l0, l1) => () => `hsl(${lerp(h0, h1, rnd())}, ${lerp(s0, s1, rnd())}%, ${lerp(l0, l1, rnd())}%)`;
+      drawBlades(ctx, S, rnd, wrapped, 2600, [18, 42], [2, 4.2], lean, 1.6, hsl(78, 105, 30, 50, 7, 14));    // deep in the grass
+      drawBlades(ctx, S, rnd, wrapped, 5600, [12, 32], [1.5, 3.2], lean, 1.2, hsl(70, 102, 32, 55, 14, 27)); // the middle
+      drawBlades(ctx, S, rnd, wrapped, 1600, [8, 20], [1.2, 2.6], lean, 1.0, hsl(62, 90, 35, 55, 26, 40));   // sunlit tips
+      drawBlades(ctx, S, rnd, wrapped, 800, [12, 36], [1.2, 2.6], lean, 1.8, hsl(36, 50, 25, 45, 26, 44));   // dry, dead blades
+      for (let i = 0; i < 70; i++) {                                                                          // seed heads
+        const x = rnd() * S, y = rnd() * S, r = 1 + rnd() * 1.6;
+        ctx.fillStyle = rnd() < 0.7 ? `hsl(${45 + rnd() * 15}, 35%, ${55 + rnd() * 15}%)` : `hsl(55, 70%, ${60 + rnd() * 15}%)`;
+        wrapped(x, y, r, (px, py) => { ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill(); });
+      }
+    });
+
+    // The ground between the blades, close up (each tile covers 1.5 x 1.5 m): dark wet earth, crumbs and pebbles,
+    // a mat of dead straw and a few green shoots
+    const soilSurface = createStrokeSurface(512, 3.5, 37, (ctx, S, rnd, wrapped) => {
+      ctx.fillStyle = '#3a2b1d';
+      ctx.fillRect(0, 0, S, S);
+      for (let i = 0; i < 260; i++) {                          // lumps of lighter and darker earth
+        const x = rnd() * S, y = rnd() * S, r = 10 + rnd() * 40, light = rnd() < 0.5;
+        wrapped(x, y, r, (px, py) => {
+          const blob = ctx.createRadialGradient(px, py, 0, px, py, r);
+          blob.addColorStop(0, light ? 'rgba(92,72,50,0.35)' : 'rgba(25,18,12,0.35)');
+          blob.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = blob;
+          ctx.fillRect(px - r, py - r, r * 2, r * 2);
+        });
+      }
+      for (let i = 0; i < 4500; i++) {                         // crumbs
+        const l = rnd() < 0.5 ? 14 + rnd() * 8 : 30 + rnd() * 12;
+        ctx.fillStyle = `hsl(${25 + rnd() * 12}, ${25 + rnd() * 15}%, ${l}%)`;
+        const s = 1 + rnd() * 2.5;
+        ctx.fillRect(rnd() * S, rnd() * S, s, s);
+      }
+      for (let i = 0; i < 80; i++) {                           // pebbles, lit from one side
+        const x = rnd() * S, y = rnd() * S, rx = 3 + rnd() * 7, ry = rx * (0.6 + rnd() * 0.4), turn = rnd() * Math.PI, l = 32 + rnd() * 22;
+        const stone = `hsl(${28 + rnd() * 14}, ${8 + rnd() * 10}%, ${l}%)`;
+        wrapped(x, y, rx + 2, (px, py) => {
+          ctx.fillStyle = 'rgba(15,10,6,0.6)';
+          ctx.beginPath(); ctx.ellipse(px + 1.2, py + 1.5, rx, ry, turn, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = stone;
+          ctx.beginPath(); ctx.ellipse(px, py, rx, ry, turn, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = `hsla(40, 20%, ${l + 18}%, 0.55)`;
+          ctx.beginPath(); ctx.ellipse(px - rx * 0.3, py - ry * 0.3, rx * 0.45, ry * 0.4, turn, 0, Math.PI * 2); ctx.fill();
+        });
+      }
+      const straw = () => `hsl(${36 + rnd() * 12}, ${25 + rnd() * 22}%, ${28 + rnd() * 30}%)`;
+      drawBlades(ctx, S, rnd, wrapped, 2400, [20, 75], [1, 2.4], 0, Math.PI, straw);                         // dead straw
+      drawBlades(ctx, S, rnd, wrapped, 600, [8, 22], [1.2, 2.2], 0, Math.PI,
+        () => `hsl(${78 + rnd() * 25}, ${35 + rnd() * 20}%, ${16 + rnd() * 14}%)`);                           // green shoots
     });
 
     // Tree bark: long plates separated by deep cracks, with a little grey-green lichen
@@ -1204,7 +1319,7 @@
           const x = halfSize * (0.15 * sx + 0.85 * sx * sx * sx);
           const z = halfSize * (0.15 * sz + 0.85 * sz * sz * sz);
           positions.push(x, terrainHeight(x, z), z);
-          uvs.push(x / 6, z / 6);     // the ground texture repeats every 6 m
+          uvs.push(x / 3, z / 3);     // the grass texture (and its bumps) repeats every 3 m
         }
       }
       for (let iz = 0; iz < segments; iz++) {
@@ -1220,22 +1335,80 @@
       geometry.computeVertexNormals();
 
       const material = new THREE.MeshStandardMaterial({
-        map: groundSurface.map,
-        normalMap: groundSurface.normalMap,
-        normalScale: new THREE.Vector2(0.8, 0.8),
+        map: grassCanopySurface.map,
+        normalMap: grassCanopySurface.normalMap,
+        normalScale: new THREE.Vector2(0.9, 0.9),
         roughness: 0.95,
       });
-      // Add the same large colour patches the grass uses, so the field never looks like a repeating tile
+      // Each spot of ground is painted by the shader from a few layers:
+      //  - out past the real 3D grass: the meadow seen from afar, with the same big colour patches as the blades,
+      //    and pale waves where gusts lay the grass over
+      //  - close to you, under the blades: wet earth, pebbles and dead straw
+      //  - the farm track's muddy ruts, with rainwater standing in them
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, sharedUniforms);
+        shader.uniforms.uSoilMap = { value: soilSurface.map };
+        shader.uniforms.uGrassCenter = grassUniforms.uGrassCenter;
+        shader.uniforms.uPatchSize = grassUniforms.uPatchSize;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;')
           .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
         shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', '#include <common>\n' + GLSL_COMMON + '\nvarying vec3 vWorldPos;')
-          .replace('#include <map_fragment>', `#include <map_fragment>
-            if (inRect(vWorldPos.xz, SHELTER_HOLE)) discard;     // the storm shelter's steps go down here
-            diffuseColor.rgb *= fieldTint(vWorldPos.xz) * (0.85 + 0.3 * valueNoise(vWorldPos.xz * 0.6));`);
+          .replace('#include <common>', '#include <common>\n' + GLSL_COMMON + `
+            varying vec3 vWorldPos;
+            uniform sampler2D uSoilMap;
+            uniform vec2 uGrassCenter;
+            uniform float uPatchSize;
+            uniform float uWet;`)
+          .replace('#include <map_fragment>', /* glsl */ `
+            vec2 wp = vWorldPos.xz;
+            if (inRect(wp, SHELTER_HOLE)) discard;     // the storm shelter's steps go down here
+            vec3 toEye = cameraPosition - vWorldPos;
+            float eyeDistance = length(toEye);
+            float cosView = abs(toEye.y) / max(eyeDistance, 0.001);   // 1 looking straight down, 0 skimming across
+
+            // The meadow: its texture at two sizes, swapped by a slow noise so no repeating pattern shows
+            float swap = smoothstep(0.25, 0.75, valueNoise(wp * 0.043 + 3.1));
+            vec3 meadow = mix(texture(map, wp / 3.0).rgb, texture(map, mat2(0.8, -0.6, 0.6, 0.8) * wp / 7.3 + 0.37).rgb, swap);
+            meadow *= fieldTint(wp) * (0.88 + 0.24 * valueNoise(wp * 0.11));
+            // Seen at a low angle the blades' pale sides show, most where a gust is bending them over
+            float gust = valueNoise(wp * 0.045 - BREEZE_DIR * uTime * 0.35);
+            float sheen = pow(1.0 - cosView, 3.0) * (0.3 + 0.9 * gust * gust);
+            meadow = mix(meadow, meadow * 1.45 + vec3(0.012, 0.016, 0.008), clamp(sheen, 0.0, 1.0) * 0.55);
+
+            // Under the real grass that grows around you: a shaded mat of short grass, with patches of earth and straw
+            vec3 soil = texture(uSoilMap, wp / 1.5).rgb;
+            float under = 1.0 - smoothstep(0.55, 0.92, length(wp - uGrassCenter) / (0.5 * uPatchSize));
+            vec2 track = farmTrack(wp);
+            float trodden = track.y * (1.0 - smoothstep(1.2, 2.6, abs(track.x)));
+            float bare = clamp(smoothstep(0.5, 0.78, valueNoise(wp * 0.37 + 5.0)) * 0.7 + 0.12 + trodden * 0.5, 0.0, 1.0);
+            vec3 mat = mix(meadow * vec3(0.55, 0.6, 0.5), soil * vec3(0.5, 0.58, 0.38), bare);
+            mat = mix(mat, meadow * 0.9, smoothstep(0.55, 0.95, cosView) * 0.7);   // (from high above the blades hide the shade)
+            vec3 ground = mix(meadow, mat, under);
+
+            // The farm track: two bare, churned-up wheel ruts, and trodden yellowish grass along it
+            float edge = fwidth(track.x) + 0.02;
+            float wobble = (valueNoise(wp * 1.3) - 0.5) * 0.14;
+            float rut = track.y * (1.0 - smoothstep(0.16 - edge, 0.3 + edge, abs(abs(track.x + wobble) - ${f(TRACK.ruts)})));
+            ground = mix(ground, ground * vec3(1.12, 1.0, 0.78), trodden * 0.45);
+            vec3 mud = mix(soil, vec3(dot(soil, vec3(0.3, 0.55, 0.15))), 0.45) * vec3(0.7, 0.66, 0.6);   // greyish, churned-up mud
+            float tread = step(0.5, fract(wp.x * 3.5 + abs(track.x) * 4.0));          // tyre tread marks
+            mud *= 1.0 - 0.14 * tread * (1.0 - smoothstep(6.0, 18.0, eyeDistance));
+            ground = mix(ground, mud, rut);
+
+            // Rain: the earth is soaked dark and shiny, and water stands in the ruts
+            float earth = max(under * bare, rut);
+            ground *= mix(1.0, 0.68, uWet * earth) * mix(1.0, 0.9, uWet);
+            float puddle = rut * rut * smoothstep(0.45, 0.7, valueNoise(wp * vec2(0.5, 1.9) + 11.0) * uWet + 0.18 * uWet);
+            ground = mix(ground, ground * 0.3, puddle);
+            float groundRoughness = mix(mix(0.95, 0.5, uWet * earth), 0.05, puddle);
+            vec3 groundGlint = vec3(0.0);
+            #ifdef USE_FOG
+              groundGlint = fogColor * puddle * (0.04 + 0.96 * pow(1.0 - cosView, 5.0)) * (0.45 + 0.2 * valueNoise(wp * 6.0));   // the grey sky in the puddles
+            #endif
+            diffuseColor.rgb *= ground;`)
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = groundRoughness;')
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += groundGlint;');
       };
       return new THREE.Mesh(geometry, material);
     }
@@ -1320,9 +1493,13 @@
             vec2 toHeli = rootXZ - uHeliPose.xy;
             vec2 heliLocal = vec2(toHeli.x * cos(uHeliPose.z) - toHeli.y * sin(uHeliPose.z), toHeli.x * sin(uHeliPose.z) + toHeli.y * cos(uHeliPose.z));
             if (uHeliPose.w > 0.5 && abs(heliLocal.x) < 0.9 && abs(heliLocal.y + 0.2) < 2.3) fade = 0.0;
+            // ...or in the farm track's wheel ruts; along the track it's trodden short
+            vec2 track = farmTrack(rootXZ);
+            fade *= 1.0 - track.y * (1.0 - smoothstep(0.22, 0.36, abs(abs(track.x) - ${f(TRACK.ruts)})));
+            float trodden = track.y * (1.0 - smoothstep(1.2, 2.6, abs(track.x)));
 
             float t = position.y;
-            float bladeHeight = aParams.y * mix(0.6, 1.35, valueNoise(rootXZ * 0.09)) * fade;
+            float bladeHeight = aParams.y * mix(0.6, 1.35, valueNoise(rootXZ * 0.09)) * fade * (1.0 - 0.55 * trodden);
             float bladeWidth = aParams.z * (1.0 - pow(t, 1.6)) * fade;
 
             // How does it bend? Its own natural curl plus the wind.
@@ -1341,7 +1518,7 @@
             float outward = bladeHeight * (1.0 - cos(a)) / arc;
             float upward = bladeHeight * sin(a) / arc;
             vec3 side = vec3(across.x, 0.0, across.y);
-            vec3 bladePos = vec3(rootXZ.x, terrainHeight(rootXZ), rootXZ.y)
+            vec3 bladePos = vec3(rootXZ.x, terrainHeight(rootXZ) - 0.05, rootXZ.y)   // (planted a little deep, in case the ground dips)
                           + vec3(bendDir.x * outward, upward, bendDir.y * outward)
                           + side * position.x * bladeWidth * 0.5;
 
@@ -1697,6 +1874,7 @@
         const distance = Math.hypot(x, z);
         if (distance > F + 580 || onFenceLine(x, z)) return false;
         if (keepClear.some(([cx, cz, r]) => Math.hypot(x - cx, z - cz) < r)) return false;
+        if (Math.abs(trackOffset(x, z)) < 3 + (kind === 'shrub' ? 0 : 2 * scale)) return false;   // not on the farm track
         if (kind === 'shrub' && distance > F + 220) return false;      // too small to see that far away
         const room = kind === 'shrub' ? 1.8 : 3.2 * scale;
         for (const s of spots) {
@@ -3717,6 +3895,9 @@
       // Close to a rain-wrapped tornado it pours
       const near = Math.hypot(camera.position.x - tornado.position.x, camera.position.z - tornado.position.z);
       rainUniforms.uRainHeavy.value = 1 + 1.8 * tornado.type.rain * smoothstep(170, 50, near) * tornado.form;
+      // The ground is soaked through; more so where it pours (it dries a little while the rain is light)
+      const wet = clamp(0.5 + 0.25 * (rainUniforms.uRainHeavy.value - 1), 0, 1);
+      sharedUniforms.uWet.value += (wet - sharedUniforms.uWet.value) * Math.min(1, dt * 0.2);
     }
 
 
