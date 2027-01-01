@@ -472,6 +472,7 @@
     const PLAYER_START = { x: 15, z: 80, yaw: 0.25 };
     const SUV_START = { x: 21, z: 84, heading: 0.55 };   // the storm-chaser SUV is parked next to you
     const HELIPAD = { x: 36, z: 88, half: 7, heading: 0.6 };   // the helicopter's pad, a little way behind you
+    const SIREN = { x: -8, z: 64, height: 13, start: 0.5, stop: 150, turn: 11 };   // the tornado siren (section 9b); turn = seconds per revolution
 
     // The Enhanced Fujita (EF) scale: how strong a tornado's winds are (3-second gusts)
     const EF_SCALE = [
@@ -1914,7 +1915,7 @@
       const rnd = makeRandom(4242);
       const spots = [];
       const F = SETTINGS.fieldHalfSize;      // the fence
-      const keepClear = [[SHELTER.x, SHELTER.z, 16], [PLAYER_START.x, PLAYER_START.z, 9], [SUV_START.x, SUV_START.z, 9], [HELIPAD.x, HELIPAD.z, 17]];
+      const keepClear = [[SHELTER.x, SHELTER.z, 16], [PLAYER_START.x, PLAYER_START.z, 9], [SUV_START.x, SUV_START.z, 9], [HELIPAD.x, HELIPAD.z, 17], [SIREN.x, SIREN.z, 7]];
       const onFenceLine = (x, z) => (Math.abs(Math.abs(x) - F) < 2.5 && Math.abs(z) < F + 3) ||
                                     (Math.abs(Math.abs(z) - F) < 2.5 && Math.abs(x) < F + 3);
       const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());   // bell-curve random
@@ -2513,6 +2514,94 @@
         if (leaf.open && eased === 0 && near) playDoorSound(true, true);    // clang!
         leaf.open = eased > 0;
       }
+    }
+
+
+    // =====================================================================
+    // 9b. TORNADO SIREN – an outdoor warning siren on a tall pole between where you start and the shelter.
+    //     It winds up as the funnel starts to come down, wails for a couple of minutes while its horn turns
+    //     round (loudest when it points at you), then winds down. A town's siren answers from far away.
+    // =====================================================================
+    SIREN.ground = terrainHeight(SIREN.x, SIREN.z);
+    const siren = { head: null, angle: 0.8, spin: 0 };
+
+    function createSirenTower() {
+      const group = new THREE.Group();
+      group.position.set(SIREN.x, SIREN.ground, SIREN.z);
+      const galvanized = new THREE.MeshStandardMaterial({ color: 0x9ea4a8, roughness: 0.42, metalness: 0.8 });
+      const housing = new THREE.MeshStandardMaterial({ color: 0xd8d5cb, roughness: 0.45, metalness: 0.35 });
+      const cabinet = new THREE.MeshStandardMaterial({ color: 0x8d948e, roughness: 0.55, metalness: 0.5 });
+      const dark = new THREE.MeshStandardMaterial({ color: 0x1d1f21, roughness: 0.7, metalness: 0.3 });
+      const concrete = new THREE.MeshStandardMaterial({ color: 0x86857f, roughness: 0.95 });
+      const add = (parent, geometry, material, x, y, z) => {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = true;
+        parent.add(mesh);
+        return mesh;
+      };
+      const H = SIREN.height;
+      add(group, new THREE.CylinderGeometry(0.42, 0.48, 0.6, 18), concrete, 0, 0.0, 0);          // footing
+      add(group, new THREE.CylinderGeometry(0.1, 0.16, H, 14), galvanized, 0, H / 2, 0);       // the pole
+      // The control cabinet (with its batteries) on the pole, a rain hood, and a conduit running up to the siren
+      add(group, new THREE.BoxGeometry(0.56, 0.78, 0.3), cabinet, 0, 2.6, 0.29);
+      add(group, new THREE.BoxGeometry(0.62, 0.04, 0.38), cabinet, 0, 3.01, 0.29);
+      add(group, new THREE.BoxGeometry(0.06, 0.14, 0.02), dark, 0.2, 2.62, 0.45);              // the lock
+      add(group, new THREE.CylinderGeometry(0.028, 0.028, H - 3.6, 8), galvanized, 0, (3.0 + H - 0.6) / 2, 0.15);
+      add(group, new THREE.CylinderGeometry(0.008, 0.008, 1.6, 6), galvanized, -0.12, H - 1.6, 0); // radio aerial...
+      add(group, new THREE.BoxGeometry(0.16, 0.05, 0.05), galvanized, -0.06, H - 2.2, 0);          // ...on a little bracket
+      add(group, new THREE.CylinderGeometry(0.24, 0.24, 0.07, 18), galvanized, 0, H + 0.03, 0);  // mounting plate
+
+      // The siren head, which turns: a motor drum with a domed cap, and a big flared horn out one side
+      const head = new THREE.Group();
+      head.position.y = H + 0.07;
+      head.rotation.y = siren.angle;
+      group.add(head);
+      add(head, new THREE.CylinderGeometry(0.3, 0.3, 0.56, 22), housing, 0, 0.3, 0);
+      add(head, new THREE.SphereGeometry(0.3, 22, 8, 0, Math.PI * 2, 0, Math.PI / 2), housing, 0, 0.58, 0);
+      add(head, new THREE.CylinderGeometry(0.31, 0.31, 0.06, 22), dark, 0, 0.05, 0);            // rotator ring
+      const bell = [];
+      for (let i = 0; i <= 12; i++) {
+        const t = i / 12;
+        bell.push(new THREE.Vector2(0.13 + 0.38 * Math.pow(t, 2.2), t * 1.05));
+      }
+      const horn = new THREE.LatheGeometry(bell, 26).rotateZ(-Math.PI / 2);   // (the horn's mouth faces +x)
+      const hornMesh = add(head, horn, new THREE.MeshStandardMaterial({ color: 0xd8d5cb, roughness: 0.45, metalness: 0.35, side: THREE.DoubleSide }), 0.24, 0.3, 0);
+      hornMesh.castShadow = true;
+      add(head, new THREE.TorusGeometry(0.51, 0.022, 8, 30).rotateY(Math.PI / 2), housing, 1.29, 0.3, 0);   // rolled rim
+      add(head, new THREE.CircleGeometry(0.14, 18).rotateY(Math.PI / 2), dark, 0.27, 0.3, 0);             // the dark throat
+      add(head, new THREE.BoxGeometry(0.3, 0.26, 0.34), housing, -0.38, 0.3, 0);                           // back cover
+      siren.head = head;
+      scene.add(group);
+      colliders.push({ minX: SIREN.x - 0.5, maxX: SIREN.x + 0.5, minZ: SIREN.z - 0.5, maxZ: SIREN.z + 0.5 });
+    }
+    createSirenTower();
+
+    // How fast the siren's rotor is spinning (0..1) at `t` seconds into the game: it winds up, holds, then winds down
+    function sirenSpin(t, start, stop) {
+      if (t < start) return 0;
+      const up = 1 - Math.exp(-(t - start) / 3.2);
+      return t < stop ? up : up * Math.exp(-(t - stop) / 6);
+    }
+
+    const _toListener = new THREE.Vector2();
+    function updateSiren(dt, sinceStart) {
+      siren.spin = sirenSpin(sinceStart, SIREN.start, SIREN.stop);
+      if (siren.spin > 0.02) siren.angle += (dt / SIREN.turn) * Math.PI * 2 * Math.min(1, siren.spin * 1.5);
+      siren.head.rotation.y = siren.angle;
+      if (!sound.ctx || !sound.sirens) return;
+      const now = sound.ctx.currentTime;
+      // Our siren: louder and brighter when its horn points at you, quieter the further away you are
+      _toListener.set(camera.position.x - SIREN.x, camera.position.z - SIREN.z);
+      const distance = Math.hypot(_toListener.x, _toListener.y, camera.position.y - SIREN.ground - SIREN.height);
+      _toListener.normalize();
+      const facing = Math.cos(siren.angle) * _toListener.x - Math.sin(siren.angle) * _toListener.y;   // 1 = pointing at you
+      const beam = 0.25 + 0.75 * Math.pow((1 + facing) / 2, 3);
+      setSirenVoice(sound.sirens[0], siren.spin, beam / (1 + distance / 40), (900 + 2600 * beam) / (1 + distance / 400), now);
+      // ...and the town's, far off to the north-west: fainter and duller, and a little lower
+      const town = sirenSpin(sinceStart, SIREN.start + 4.5, SIREN.stop + 12);
+      const townBeam = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(time * Math.PI * 2 / 14), 3);
+      setSirenVoice(sound.sirens[1], town, 0.16 * townBeam, 650 + 350 * townBeam, now);
     }
 
 
@@ -4240,6 +4329,39 @@
       sound.tailOscillator.frequency.value = 30;
       sound.tailOscillator.connect(filter('bandpass', 420, 1.5)).connect(sound.tailGain).connect(sound.master);
       sound.tailOscillator.start();
+
+      // The tornado sirens (section 9b): two tones a minor third apart, through a horn-like filter, with an
+      // echo off the land around
+      sound.sirens = [1, 0.93].map((pitch) => {
+        const level = gain(0);
+        const horn = filter('lowpass', 2000, 0.9);
+        const body = filter('peaking', 700, 1.2);
+        body.gain.value = 6;
+        const oscillators = [1, 1.19].map((ratio, i) => {
+          const oscillator = ctx.createOscillator();
+          oscillator.type = i ? 'square' : 'sawtooth';
+          oscillator.frequency.value = 20;
+          oscillator.connect(i ? gain(0.55) : gain(1)).connect(horn);
+          oscillator.start();
+          return { oscillator, ratio: ratio * pitch };
+        });
+        horn.connect(body).connect(level).connect(sound.master);
+        const echo = ctx.createDelay(1);
+        echo.delayTime.value = 0.43;
+        const feedback = gain(0.3);
+        const dull = filter('lowpass', 1100);
+        level.connect(echo).connect(dull).connect(feedback).connect(echo);
+        dull.connect(gain(0.55)).connect(sound.master);
+        return { level, horn, oscillators };
+      });
+    }
+
+    // One siren voice: `spin` 0..1 is how fast its rotor turns (its pitch and loudness), `loudness` its volume where
+    // you are, `brightness` the horn filter's cutoff
+    function setSirenVoice(voice, spin, loudness, brightness, now) {
+      for (const { oscillator, ratio } of voice.oscillators) oscillator.frequency.setTargetAtTime((45 + 430 * spin) * ratio, now, 0.05);
+      voice.level.gain.setTargetAtTime(0.3 * loudness * spin * spin, now, 0.06);
+      voice.horn.frequency.setTargetAtTime(Math.max(200, brightness * (0.4 + 0.6 * spin)), now, 0.06);
     }
 
     // The anchors: a hydraulic pump whining while the beams slide out, then the grinding judder of four
@@ -6288,7 +6410,7 @@
       if (touch.on && document.documentElement.requestFullscreen && !document.fullscreenElement) {
         document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});   // hide the browser bars if allowed
       }
-      showToast('A funnel is coming down… find the shelter!');
+      showToast('Sirens! A funnel is coming down… find the shelter!');
     }
 
     function gameOver(reason, title = 'Swept away!') {
@@ -8495,6 +8617,7 @@
       dangerZone.position.copy(damageZone.position);
       shelter.beaconMaterial.emissiveIntensity = 1.5 + 1.5 * (0.5 + 0.5 * Math.sin(time * 5));
       updateShelterDoors(dt);
+      updateSiren(dt, time - game.startTime);
 
       // Hand the camera to the tornado shader so it can rebuild each pixel's ray
       const u = tornadoMaterial.uniforms;
@@ -8535,7 +8658,7 @@
       SETTINGS, storm, applyStorm, applyTimeOfDay, player, tornado, car, suv, game, switchView, renderer, scene, camera,
       composer, frame, simulate, grass, startGame, heli, chopper, helipad, HELI, HELIPAD, trees, dust, woodChunks, leafChunks, resetTrees, strikeLightning, openSettings, closeSettings, enterOrLeaveCar, toggleAnchors, keysDown, terrainHeight,
       boarding, ejection, eject, pullEjectHandle, shelter, SHELTER, SHELTER_GROUND, groundHeightAt, isInsideShelter, isUnderground,
-      sharedUniforms, rainUniforms,
+      sharedUniforms, rainUniforms, siren, SIREN, sound,
     };
   </script>
 </body>
