@@ -172,6 +172,8 @@
     .tbtn.small { width: 52px; height: 52px; font-size: 11.5px; }
     .tbtn.big { width: 84px; height: 84px; font-size: 15px; background: rgba(76,217,100,0.35); border-color: #4cd964; }
     .tbtn.held, .tbtn:active { background: rgba(255,255,255,0.3); }
+    .tbtn.eject { background: rgba(255,59,48,0.28); border-color: #ff3b30; }
+    .tbtn.eject.armed { background: rgba(255,59,48,0.85); font-weight: 700; }
     .touch #help, .touch #gearButton kbd, .touch .keysOnly { display: none !important; }
     .touchOnly { display: none; }
     .touch .touchOnly { display: block; }
@@ -263,7 +265,8 @@
   <div id="help" class="panel">
     <span id="helpWalk"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk · <kbd>Shift</kbd> run · <kbd>F</kbd> drive the SUV / fly the helicopter ·</span>
     <span id="helpFly" class="hidden"><kbd>W</kbd>/<kbd>S</kbd> forward &amp; back · <kbd>A</kbd>/<kbd>D</kbd> turn · <kbd>Q</kbd>/<kbd>E</kbd> slide ·
-      <kbd>Space</kbd>/<kbd>Shift</kbd> up &amp; down · <kbd>C</kbd> camera · <kbd>F</kbd> get out (landed) ·</span>
+      <kbd>Space</kbd>/<kbd>Shift</kbd> up &amp; down · <kbd>C</kbd> camera · <kbd>F</kbd> get out (landed) · <kbd>X</kbd><kbd>X</kbd> eject ·</span>
+    <span id="helpChute" class="hidden"><kbd>A</kbd>/<kbd>D</kbd> steer the parachute · <kbd>W</kbd> faster · <kbd>S</kbd> brake ·</span>
     <span id="helpDrive" class="hidden"><kbd>W</kbd>/<kbd>S</kbd> gas &amp; brake · <kbd>A</kbd>/<kbd>D</kbd> steer · <kbd>Space</kbd> handbrake ·
       <kbd>G</kbd> anchors · <kbd>C</kbd> camera · <kbd>F</kbd> get out ·</span>
     <kbd>V</kbd> view · <kbd>L</kbd> lights · <kbd>P</kbd> settings · <kbd>M</kbd> sound · <kbd>H</kbd> hide HUD
@@ -276,6 +279,7 @@
       <div class="trow">
         <button id="tCamera" class="tbtn small">Camera</button>
         <button id="tAnchors" class="tbtn small">Anchors</button>
+        <button id="tEject" class="tbtn small eject">Eject</button>
         <button id="tLights" class="tbtn small">Lights</button>
         <button id="tView" class="tbtn small">View</button>
       </div>
@@ -401,6 +405,7 @@
     import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
     import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
     import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+    import { HelicopterEjectionSystem } from './js/helicopter-ejection.js';
     window.gameLoaded = true;
 
     // =====================================================================
@@ -4824,6 +4829,9 @@
     // two rings of the fuselage (z0, z1) and two lines round it (k0, k1 of the 96 steps round), so its edges
     // fall exactly on the seams painted on the livery. It hangs on a hinge line at its front edge.
     const HELI_DOOR = { z0: -1.33, z1: -0.32, k0: 10, k1: 42, around: 96, swing: 1.25 };
+    // The escape hatch in the roof over the front seats (the tinted roof windows): it joins the top of the
+    // pilot's door, and the two are blown off together before the seat is pulled out (section 20d)
+    const HELI_HATCH = { z0: -1.33, z1: -0.56, k0: 42, k1: 54 };
 
     function isHeliGlass(z, v) {
       const side = Math.min(v, 1 - v);
@@ -4855,18 +4863,20 @@
     // Returns the outside (paint + glass as two groups) and a lining to see from inside the cabin.
     // With a `door`, that patch of skin comes back separately (door.geometry and door.lining) so it can
     // swing open; a ring is moved onto each of its edges so the cut is clean.
-    function loftGeometry(stations, rings, around, isGlass, door) {
+    // `cuts` (optional): panels cut out of the skin as separate pieces – the pilot's door, the roof hatch –
+    // each { z0, z1, k0, k1 }: between two rings (z) and two lines round the body (k of `around` steps)
+    function loftGeometry(stations, rings, around, isGlass, cuts) {
+      cuts = cuts ? [cuts].flat() : [];
       const z0 = stations[0][0], z1 = stations[stations.length - 1][0];
       const ringZ = [];
       for (let i = 0; i <= rings; i++) ringZ.push(lerp(z0, z1, 0.5 - 0.5 * Math.cos((Math.PI * i) / rings)));   // rings bunch up at the ends
-      if (door) {
-        for (const edge of [door.z0, door.z1]) {
-          let nearest = 1;
-          for (let i = 1; i < rings; i++) if (Math.abs(ringZ[i] - edge) < Math.abs(ringZ[nearest] - edge)) nearest = i;
-          ringZ[nearest] = edge;
-        }
+      for (const edge of cuts.flatMap((cut) => [cut.z0, cut.z1])) {     // a ring exactly on each cut's front and back edge
+        let nearest = 1;
+        for (let i = 1; i < rings; i++) if (Math.abs(ringZ[i] - edge) < Math.abs(ringZ[nearest] - edge)) nearest = i;
+        ringZ[nearest] = edge;
       }
-      const positions = [], uvs = [], paint = [], glass = [], doorPaint = [], doorGlass = [];
+      const positions = [], uvs = [], paint = [], glass = [];
+      const cutPaint = cuts.map(() => []), cutGlass = cuts.map(() => []);
       for (const z of ringZ) {
         for (let k = 0; k <= around; k++) {
           const p = loftPoint(stations, z, k / around);
@@ -4878,16 +4888,16 @@
         for (let k = 0; k < around; k++) {
           const a = i * (around + 1) + k, b = a + 1, c = a + around + 1, d = c + 1;
           const zMid = (positions[a * 3 + 2] + positions[c * 3 + 2]) / 2;
-          const inDoor = door && zMid > door.z0 && zMid < door.z1 && k >= door.k0 && k < door.k1;
+          const inCut = cuts.findIndex((cut) => zMid > cut.z0 && zMid < cut.z1 && k >= cut.k0 && k < cut.k1);
           const isPane = isGlass && isGlass(zMid, (k + 0.5) / around);
-          (inDoor ? (isPane ? doorGlass : doorPaint) : (isPane ? glass : paint)).push(a, b, c, b, d, c);
+          (inCut >= 0 ? (isPane ? cutGlass[inCut] : cutPaint[inCut]) : (isPane ? glass : paint)).push(a, b, c, b, d, c);
         }
       }
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-      geometry.setIndex([...paint, ...glass, ...doorPaint, ...doorGlass]);
-      geometry.computeVertexNormals();          // smooth across the door's edges too, so it sits flush when shut
+      geometry.setIndex([...paint, ...glass, ...cutPaint.flat(), ...cutGlass.flat()]);
+      geometry.computeVertexNormals();          // smooth across the cut edges too, so the panels sit flush when shut
       geometry.setIndex([...paint, ...glass]);
       geometry.addGroup(0, paint.length, 0);
       geometry.addGroup(paint.length, glass.length, 1);
@@ -4898,11 +4908,13 @@
         return g;
       };
       const lining = sharing(paint);
-      if (!door) return { geometry, lining };
-      const doorGeometry = sharing([...doorPaint, ...doorGlass]);
-      doorGeometry.addGroup(0, doorPaint.length, 0);
-      doorGeometry.addGroup(doorPaint.length, doorGlass.length, 1);
-      return { geometry, lining, door: { geometry: doorGeometry, lining: sharing(doorPaint) } };
+      const panels = cuts.map((cut, i) => {
+        const panel = sharing([...cutPaint[i], ...cutGlass[i]]);
+        panel.addGroup(0, cutPaint[i].length, 0);
+        panel.addGroup(cutPaint[i].length, cutGlass[i].length, 1);
+        return { geometry: panel, lining: sharing(cutPaint[i]) };
+      });
+      return { geometry, lining, door: panels[0], cuts: panels };
     }
 
     // Paint scheme: white, a charcoal belly, an orange stripe that sweeps up toward the tail, and lettering.
@@ -5068,6 +5080,7 @@
       const metal = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: 0.3, metalness: 0.9, envMap });
       const darkMetal = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.45, metalness: 0.7, envMap });
       const black = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.7 });
+      const warningYellow = new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.5 });
       const glass = new THREE.MeshPhysicalMaterial({
         color: 0x2a3c42, roughness: 0.02, transparent: true, opacity: 0.38, clearcoat: 1, clearcoatRoughness: 0.02,
         envMap, side: THREE.DoubleSide, depthWrite: false,
@@ -5084,7 +5097,7 @@
       reflectiveMaterials.push(paint, boomPaint, white, charcoal, orange, metal, darkMetal, glass, lampMaterial);
 
       // ---- Fuselage and tail boom: smooth lofted shells ----
-      const fuselage = loftGeometry(HELI_FUSELAGE, 110, HELI_DOOR.around, isHeliGlass, HELI_DOOR);
+      const fuselage = loftGeometry(HELI_FUSELAGE, 110, HELI_DOOR.around, isHeliGlass, [HELI_DOOR, HELI_HATCH]);
       const shell = new THREE.Mesh(fuselage.geometry, [paint, glass]);
       const inside = new THREE.Mesh(fuselage.lining, lining);
       const boom = new THREE.Mesh(loftGeometry(HELI_TAILBOOM, 40, 32).geometry, boomPaint);
@@ -5112,6 +5125,28 @@
       doorParts.part(new THREE.BoxGeometry(0.03, 0.03, 0.16), darkMetal, loftPoint(HELI_FUSELAGE, -0.5, 0.26, 0.05).x, 1.3, -0.5);   // inside handle
       doorParts.finish();
       for (const edgeLine of outline(0.04)) pipe(edgeLine, 0.012, black);
+      // The roof hatch: a panel of skin and tinted glass, in the helicopter's own coordinates
+      const hatch = new THREE.Group();
+      root.add(hatch);
+      hatch.add(new THREE.Mesh(fuselage.cuts[1].geometry, [paint, glass]), new THREE.Mesh(fuselage.cuts[1].lining, lining));
+      const hatchParts = createPartCollector(hatch);
+      const hatchOutline = (inset, parts) => {
+        const { z0, z1, k0: a, k1: b } = HELI_HATCH, va = a / around, vb = b / around;
+        const edges = [
+          Array.from({ length: 9 }, (_, i) => loftPoint(HELI_FUSELAGE, z0, lerp(va, vb, i / 8), inset)),
+          Array.from({ length: 9 }, (_, i) => loftPoint(HELI_FUSELAGE, lerp(z0, z1, i / 8), vb, inset)),
+          Array.from({ length: 9 }, (_, i) => loftPoint(HELI_FUSELAGE, z1, lerp(vb, va, i / 8), inset)),
+        ];
+        for (const edgeLine of edges) parts.pipe(edgeLine, 0.012, black);
+      };
+      hatchOutline(0.016, hatchParts);
+      // yellow-and-black jettison markings round its back edge
+      for (let i = 0; i < 6; i++) {
+        const at = loftPoint(HELI_FUSELAGE, HELI_HATCH.z1 - 0.05, lerp(HELI_HATCH.k0 / around, HELI_HATCH.k1 / around, (i + 0.5) / 6), -0.008);
+        hatchParts.part(new THREE.BoxGeometry(0.06, 0.012, 0.03), i % 2 ? black : warningYellow, at.x, at.y, at.z);
+      }
+      hatchParts.finish();
+      hatchOutline(0.04, { pipe });
       for (const v of [0.17, 0.33]) {                                                         // hinges, on the skin
         const at = loftPoint(HELI_FUSELAGE, doorFront, v);
         part(new THREE.CylinderGeometry(0.018, 0.018, 0.1, 10), darkMetal, at.x + 0.012, at.y, doorFront);
@@ -5228,9 +5263,10 @@
       root.add(screens);
       part(new THREE.BoxGeometry(1.24, 0.035, 0.2), black, 0, 1.31, -1.74, -0.1);            // glareshield
       part(new THREE.BoxGeometry(0.2, 0.55, 0.3), black, 0, 0.94, -1.35);                    // centre console
+      part(new THREE.BoxGeometry(0.48, 0.1, 0.48), fabric, -0.4, 0.95, -0.72);               // left seat
+      part(new THREE.BoxGeometry(0.48, 0.62, 0.1), fabric, -0.4, 1.27, -0.45, 0.12);         // its backrest
+      for (const dx of [-0.17, 0.17]) strut(V3(0.4 + dx, 0.68, -0.36), V3(0.4 + dx, 1.72, -0.3), 0.014, darkMetal);   // the pilot's seat rails
       for (const x of [-0.4, 0.4]) {
-        part(new THREE.BoxGeometry(0.48, 0.1, 0.48), fabric, x, 0.95, -0.72);                // seat
-        part(new THREE.BoxGeometry(0.48, 0.62, 0.1), fabric, x, 1.27, -0.45, 0.12);          // backrest
         strut(V3(x, 0.68, -1.05), V3(x + 0.02, 1.08, -1.0), 0.016, black);                   // cyclic stick
         part(new THREE.BoxGeometry(0.06, 0.05, 0.08), black, x + 0.02, 1.1, -0.99);
         for (const dx of [-0.1, 0.1]) part(new THREE.BoxGeometry(0.08, 0.14, 0.03), metal, x + dx, 0.76, -1.55, -0.5);   // pedals
@@ -5240,25 +5276,98 @@
       part(new THREE.BoxGeometry(1.4, 0.62, 0.1), fabric, 0, 1.28, 0.62, 0.1);
       part(new THREE.BoxGeometry(0.5, 0.35, 0.35), orange, -0.4, 1.17, 0.3);                 // a hard case of instruments on the back seat
 
-      // ---- The pilot (only there while you fly it) ----
+      // ---- The pilot's seat: it leaves on its rocket when you eject (section 20d) ----
+      // Drawn in the helicopter's own coordinates. The extraction rocket is in a tube behind the backrest and
+      // the parachute is packed in the box on top of it.
+      const pilotSeat = new THREE.Group();
+      root.add(pilotSeat);
+      const seatParts = createPartCollector(pilotSeat);
+      seatParts.part(new THREE.BoxGeometry(0.48, 0.1, 0.48), fabric, 0.4, 0.95, -0.72);       // cushion
+      seatParts.part(new THREE.BoxGeometry(0.5, 0.06, 0.5), darkMetal, 0.4, 0.88, -0.72);     // seat pan
+      seatParts.part(new THREE.BoxGeometry(0.48, 0.62, 0.1), fabric, 0.4, 1.27, -0.45, 0.12); // backrest
+      seatParts.part(new THREE.BoxGeometry(0.4, 0.24, 0.16), orange, 0.4, 1.68, -0.39, 0.12); // parachute pack
+      seatParts.part(new THREE.BoxGeometry(0.41, 0.03, 0.17), black, 0.4, 1.6, -0.4, 0.12);
+      seatParts.part(new THREE.CylinderGeometry(0.055, 0.055, 0.62, 14), darkMetal, 0.4, 1.28, -0.34, 0.12);   // rocket tube
+      seatParts.part(new THREE.ConeGeometry(0.06, 0.08, 14, 1, true), black, 0.4, 0.95, -0.38, Math.PI + 0.12); // its nozzle
+      seatParts.part(new THREE.TorusGeometry(0.06, 0.012, 8, 18, Math.PI), warningYellow, 0.4, 0.96, -0.99, 0, 0, 0);   // the handle
+      seatParts.finish();
+
+      // ---- The pilot (only seen while you fly it, and when you eject) ----
+      // Arms and legs hang from joints, so the same figure can sit at the controls, hang under the
+      // parachute or stand on the ground (setPilotPose blends between them).
       const pilot = new THREE.Group();
       pilot.position.set(0.4, 0, 0);
-      root.add(pilot);
+      pilotSeat.add(pilot);
       const crew = createPartCollector(pilot);
       const suit = new THREE.MeshStandardMaterial({ color: 0x2b3a52, roughness: 0.9 });
       const helmetMaterial = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.35, envMap });
       const visor = new THREE.MeshStandardMaterial({ color: 0x0b0d10, roughness: 0.1, metalness: 0.6, envMap });
+      const boots = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.8 });
       crew.part(new THREE.BoxGeometry(0.4, 0.55, 0.24), suit, 0, 1.3, -0.62, 0.1);
+      crew.part(new THREE.BoxGeometry(0.36, 0.06, 0.26), orange, 0, 1.12, -0.63, 0.1);       // harness belt
+      for (const sx of [-1, 1]) crew.part(new THREE.BoxGeometry(0.05, 0.5, 0.25), orange, sx * 0.12, 1.32, -0.62, 0.1);   // shoulder straps
+      crew.part(new THREE.CylinderGeometry(0.06, 0.07, 0.1, 12), suit, 0, 1.6, -0.66);        // neck
       crew.part(new THREE.SphereGeometry(0.135, 18, 14), helmetMaterial, 0, 1.73, -0.68);
       crew.part(new THREE.SphereGeometry(0.12, 18, 10, -Math.PI * 0.35, Math.PI * 0.7, Math.PI * 0.32, Math.PI * 0.33), visor, 0, 1.73, -0.69, 0, Math.PI);
-      for (const sx of [-1, 1]) {
-        crew.strut(V3(sx * 0.11, 1.03, -0.8), V3(sx * 0.11, 1.03, -1.2), 0.07, suit);       // thighs
-        crew.strut(V3(sx * 0.11, 1.03, -1.2), V3(sx * 0.1, 0.72, -1.5), 0.06, suit);        // shins
-        crew.strut(V3(sx * 0.23, 1.5, -0.62), V3(sx * 0.2, 1.2, -0.85), 0.045, suit);       // upper arms
-      }
-      crew.strut(V3(0.2, 1.2, -0.85), V3(0.02, 1.12, -0.99), 0.04, suit);                    // right hand on the stick
-      crew.strut(V3(-0.2, 1.2, -0.85), V3(-0.24, 0.93, -0.88), 0.04, suit);                  // left hand on the collective
       crew.finish();
+      // limbs: each built hanging straight down from its joint, then aimed
+      const joints = [];
+      const limb = (parent, at, length, radius, material, end) => {
+        const pivot = new THREE.Group();
+        pivot.position.copy(at);
+        parent.add(pivot);
+        const parts = createPartCollector(pivot);
+        parts.part(new THREE.CylinderGeometry(radius, radius * 0.9, length, 10).translate(0, -length / 2, 0), material);
+        if (end) end(parts, length);
+        parts.finish();
+        joints.push(pivot);
+        return pivot;
+      };
+      const legs = [-1, 1].map((sx) => {
+        const hip = limb(pilot, V3(sx * 0.11, 1.03, -0.8), 0.42, 0.07, suit);
+        const knee = limb(hip, V3(0, -0.42, 0), 0.42, 0.058, suit, (parts, length) => {
+          parts.part(new THREE.BoxGeometry(0.11, 0.09, 0.26), boots, 0, -length - 0.03, -0.06);
+        });
+        return { sx, hip, knee };
+      });
+      const arms = [-1, 1].map((sx) => {
+        const shoulder = limb(pilot, V3(sx * 0.23, 1.5, -0.62), 0.3, 0.047, suit);
+        const elbow = limb(shoulder, V3(0, -0.3, 0), 0.28, 0.04, suit, (parts, length) => {
+          parts.part(new THREE.SphereGeometry(0.05, 10, 8), boots, 0, -length - 0.02, 0);   // glove
+        });
+        return { sx, shoulder, elbow };
+      });
+      // The poses, as directions in the pilot's frame: [upper limb, lower limb]
+      const POSES = {
+        seated: {
+          leg: () => [V3(0, 0, -1), V3(0, -0.72, -0.69)],
+          arm: (sx) => sx > 0 ? [V3(-0.03, -0.3, -0.23), V3(-0.18, -0.08, -0.14)] : [V3(0.03, -0.3, -0.23), V3(-0.04, -0.27, -0.03)],
+        },
+        hanging: {   // under the parachute: legs together and a little forward, hands up on the risers
+          leg: (sx) => [V3(sx * 0.04, -0.95, -0.3), V3(0, -1, 0.06)],
+          arm: (sx) => [V3(sx * 0.3, 0.9, 0.08), V3(-sx * 0.12, 1, 0.04)],
+        },
+        standing: {
+          leg: (sx) => [V3(sx * 0.03, -1, 0), V3(0, -1, 0)],
+          arm: (sx) => [V3(sx * 0.14, -1, 0.03), V3(sx * 0.04, -1, -0.18)],
+        },
+      };
+      const DOWN = V3(0, -1, 0);
+      const aim = (upper, lower, [upperDir, lowerDir]) => {
+        const q0 = new THREE.Quaternion().setFromUnitVectors(DOWN, upperDir.normalize());
+        const q1 = new THREE.Quaternion().setFromUnitVectors(DOWN, lowerDir.normalize().applyQuaternion(q0.clone().invert()));
+        return [[upper, q0], [lower, q1]];
+      };
+      const poseTargets = {};
+      for (const [name, pose] of Object.entries(POSES)) {
+        poseTargets[name] = [...legs.flatMap(({ sx, hip, knee }) => aim(hip, knee, pose.leg(sx))),
+                             ...arms.flatMap(({ sx, shoulder, elbow }) => aim(shoulder, elbow, pose.arm(sx)))];
+      }
+      // blend the joints toward a pose: amount 1 = there at once
+      const setPilotPose = (name, amount = 1) => {
+        for (const [joint, q] of poseTargets[name]) joint.quaternion.slerp(q, amount);
+      };
+      setPilotPose('seated');
       pilot.visible = false;
       finish();
 
@@ -5327,7 +5436,7 @@
       tailDisc.position.x -= 0.03;
       root.add(tailDisc);
 
-      return { root, rotor, blades, disc, tailRotor, tailDisc, bladeMaterial, tipMaterial, pilot, camera360, door,
+      return { root, rotor, blades, disc, tailRotor, tailDisc, bladeMaterial, tipMaterial, pilot, pilotSeat, setPilotPose, hatch, camera360, door,
                lampMaterial, beaconMaterial, navRed, navGreen, navWhite, beacons: [tailBeacon, bellyBeacon] };
     }
 
@@ -5491,6 +5600,7 @@
       car.speed = car.steer = car.anchors = car.anchorTarget = car.liftTime = car.tumble = 0;
       car.slide.set(0, 0);
       car.occupied = false;
+      resetEjection();              // blades, hatch and seat back on the helicopter (section 20d)
       parkHelicopter();             // ...and the helicopter on its pad
       boarding.active = false;
       car.door = heli.door = 0;
@@ -5509,10 +5619,10 @@
       showToast('A funnel is coming down… find the shelter!');
     }
 
-    function gameOver(reason) {
+    function gameOver(reason, title = 'Swept away!') {
       game.state = 'gameover';
       document.exitPointerLock?.();
-      overlayTitle.textContent = 'Swept away!';
+      overlayTitle.textContent = title;
       overlayText.innerHTML = `${reason} You survived <b>${Math.floor(game.timeSurvived)} seconds</b> against an ` +
         `<b>EF${storm.ef}</b> tornado.<br>Tip: follow the <b class="safe">green arrow</b> to the shelter, ` +
         `park the SUV and drop its anchors ${touch.on ? '(<b>Anchors</b>)' : 'with <kbd>G</kbd>'}, or take the helicopter up and keep your distance.`;
@@ -5553,6 +5663,7 @@
       if (event.code === 'KeyG') toggleAnchors();
       if (event.code === 'KeyL') toggleLights();
       if (event.code === 'KeyC') toggleCamera();
+      if (event.code === 'KeyX') pullEjectHandle();
     });
 
     function toggleLights() {
@@ -5745,6 +5856,7 @@
     touchButton('tBrake', null, 'Space');          // the SUV's handbrake
     touchButton('tUp', null, 'Space');             // helicopter: climb
     touchButton('tDown', null, 'ShiftLeft');       // helicopter: descend
+    touchButton('tEject', () => pullEjectHandle()); // helicopter: tap twice to eject (section 20d)
 
     // Show the buttons that make sense right now (called from updateHUD)
     function updateTouchControls(nearby) {
@@ -5762,6 +5874,7 @@
       const show = {
         tUse: !!use, tBrake: car.occupied && !busy, tAnchors: car.occupied && !busy,
         tUp: heli.occupied && !busy, tDown: heli.occupied && !busy, tCamera: car.occupied || heli.occupied,
+        tEject: heli.occupied && !busy,
         tView: true, tLights: true,
       };
       for (const [id, on] of Object.entries(show)) {
@@ -5771,6 +5884,11 @@
         if (!on) button.releaseHold();
       }
       if (use && touchButtons.tUse.textContent !== use) touchButtons.tUse.textContent = use;
+      const armed = time < eject.armedUntil;
+      if (touchButtons.tEject.classList.contains('armed') !== armed) {
+        touchButtons.tEject.classList.toggle('armed', armed);
+        touchButtons.tEject.textContent = armed ? 'EJECT!' : 'Eject';
+      }
     }
 
 
@@ -5799,6 +5917,7 @@
     function updatePlayer(dt) {
       if (game.state === 'gameover') {
         if (heli.occupied && heli.crashed) { player.position.copy(heli.position); return; }   // came down with the helicopter
+        if (eject.active) return;                                                            // on the end of a parachute (section 20d)
         // Lifted up and spun around by the tornado...
         player.position.y = Math.min(player.position.y + 7 * dt, tornado.position.y + 45);
         player.position.x += (tornado.position.x - player.position.x) * 2 * dt;
@@ -5813,13 +5932,15 @@
         player.position.copy(car.position);
       } else if (heli.occupied) {
         player.position.copy(heli.position);   // flying (updateHeli)
+      } else if (eject.active) {
+        // ejected: the seat and the parachute carry you (updateEjection)
       } else if (boarding.active) {
         // climbing in: the camera does the moving (updateBoarding)
       } else {
         walk(dt);
       }
 
-      const nowSheltered = !car.occupied && !heli.occupied && isInsideShelter(player.position);
+      const nowSheltered = !car.occupied && !heli.occupied && !eject.active && isInsideShelter(player.position);
       if (nowSheltered && !player.sheltered) showToast("You're safe in the shelter!");
       if (!nowSheltered && player.sheltered) showToast('You left the shelter. Careful!');
       player.sheltered = nowSheltered;
@@ -5836,7 +5957,7 @@
       }
       if (player.health <= 0) {
         player.health = 0;
-        gameOver(heli.occupied ? 'The storm battered the helicopter until it fell out of the sky.' : car.occupied ? 'The tornado rolled your SUV.' : 'The tornado picked you up.');
+        gameOver(heli.occupied ? 'The storm battered the helicopter until it fell out of the sky.' : eject.active ? 'The tornado caught your parachute.' : car.occupied ? 'The tornado rolled your SUV.' : 'The tornado picked you up.');
       }
       game.timeSurvived += dt;
     }
@@ -5937,7 +6058,7 @@
     const _carPoint = new THREE.Vector3(), _carWind = new THREE.Vector2();
 
     function canUseCar() {
-      return game.state === 'playing' && !game.paused && !boarding.active;   // (not while climbing in or out)
+      return game.state === 'playing' && !game.paused && !boarding.active && !eject.active;   // (not while climbing in or out, or ejecting)
     }
 
     function enterOrLeaveCar() {
@@ -5945,7 +6066,7 @@
       if (heli.occupied) { leaveHelicopter(); return; }
       if (!car.occupied) {
         const distance = Math.hypot(player.position.x - car.position.x, player.position.z - car.position.z);
-        const heliClose = heli.landed && !heli.crashed && heliDistance() < 5;
+        const heliClose = heli.landed && !heli.crashed && !heli.ejected && heliDistance() < 5;
         if (heliClose && (distance > 4.5 || heliDistance() < distance)) { enterHelicopter(); return; }
         if (distance > 4.5) return;
         car.chaseYaw = car.heading;
@@ -6223,6 +6344,7 @@
       liftTime: 0, tumble: 0, strikeCooldown: 0, ceilingWarned: false,
       agl: 0, airspeed: 0, kmh: 0, shake: 0, dust: 0,
       door: 0,                         // the pilot's door: 0 = shut, 1 = wide open
+      ejected: false,                  // the crew escape system has fired (section 20d): the airframe is a wreck
     };
     const _heliWind = new THREE.Vector2(), _heliQuat = new THREE.Quaternion(), _heliEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     const _heliPoint = new THREE.Vector3(), _heliColor = new THREE.Color();
@@ -6274,6 +6396,7 @@
     function updateHeli(dt) {
       if (game.paused) return;
       prompts.heli = '';
+      if (heli.ejected) { updateWreck(dt); return; }
       const flying = heli.occupied && game.state === 'playing' && !boarding.active;
       const turnInput = flying ? clamp((isDown('KeyA') || isDown('ArrowLeft') ? 1 : 0) - (isDown('KeyD') || isDown('ArrowRight') ? 1 : 0) - stick.x, -1, 1) : 0;
       const aheadInput = flying ? clamp((isDown('KeyW') || isDown('ArrowUp') ? 1 : 0) - (isDown('KeyS') || isDown('ArrowDown') ? 1 : 0) + stick.y, -1, 1) : 0;
@@ -6418,7 +6541,23 @@
 
       heli.agl = heli.position.y - heliGround(heli.position.x, heli.position.z);
       updateDownwashDust(dt);
-      updateHeliModel(dt, windX, windZ);
+      updateHeliModel(dt);
+    }
+
+    // After an ejection the escape system moves the empty airframe (section 20d): keep the flight state in step
+    // with it, for the HUD, the minimap and walking into the wreck
+    function updateWreck(dt) {
+      heli.rpm = Math.max(0, heli.rpm - dt / 5);          // the engine runs on a few seconds, driving the tail rotor
+      heli.position.copy(chopper.root.position);
+      if (ejection.airframe) heli.velocity.copy(ejection.airframe.velocity);
+      _heliEuler.setFromQuaternion(chopper.root.quaternion, 'YXZ');
+      heli.yaw = _heliEuler.y;
+      heli.landed = ejection.airframeState !== 'falling';
+      heli.agl = heli.position.y - heliGround(heli.position.x, heli.position.z);
+      heli.airspeed = heli.velocity.length();
+      getTornadoWind(heli.position.x, heli.position.z, _heliWind);
+      heli.kmh = Math.hypot(_heliWind.x, _heliWind.y) * 50 * 3.6;
+      updateHeliModel(dt);
     }
 
     // Rotor strikes: flying low over trees chops into their crowns (and hitting a trunk is a crash)
@@ -6473,25 +6612,30 @@
     }
 
     // Place the model and animate the rotors, lights and camera ball
-    function updateHeliModel(dt, windX, windZ) {
-      chopper.root.position.copy(heli.position);
-      chopper.root.quaternion.setFromEuler(_heliEuler.set(heli.pitch, heli.yaw, heli.roll));
-      if (heli.tumble > 0) chopper.root.quaternion.multiply(_heliQuat.setFromEuler(_euler.set(heli.tumble * 0.9, heli.tumble * 1.3, heli.tumble * 0.5)));
+    function updateHeliModel(dt) {
+      const wreck = heli.ejected;    // after an ejection the escape system moves the airframe, blades, hatch and seat
+      if (!wreck) {
+        chopper.root.position.copy(heli.position);
+        chopper.root.quaternion.setFromEuler(_heliEuler.set(heli.pitch, heli.yaw, heli.roll));
+        if (heli.tumble > 0) chopper.root.quaternion.multiply(_heliQuat.setFromEuler(_euler.set(heli.tumble * 0.9, heli.tumble * 1.3, heli.tumble * 0.5)));
+      }
 
       // Rotors: real speed is ~6.5 turns a second, far too fast to see, so the blades fade into a blurred disc
-      const spinning = smoothstep(0.3, 0.85, heli.rpm);
-      heli.rotorAngle += Math.min(heli.rpm * 41 * dt, 0.55);
       heli.tailAngle += Math.min(heli.rpm * 190 * dt, 0.7);
-      chopper.rotor.rotation.y = heli.rotorAngle;
-      chopper.disc.rotation.y = heli.rotorAngle * 0.15;
       chopper.tailRotor.rotation.x = heli.tailAngle;
-      chopper.bladeMaterial.opacity = chopper.tipMaterial.opacity = 1 - 0.8 * spinning;
-      chopper.bladeMaterial.depthWrite = chopper.tipMaterial.depthWrite = spinning < 0.5;
-      chopper.disc.material.opacity = 0.75 * spinning;
       chopper.tailDisc.material.opacity = 0.7 * smoothstep(0.2, 0.6, heli.rpm);
-      // Stopped blades droop under their own weight; at speed they cone up a little. Wind makes parked blades bob.
-      const flap = -0.065 * (1 - smoothstep(0.15, 0.7, heli.rpm)) + 0.035 * smoothstep(0.7, 1, heli.rpm) + Math.sin(time * 3 + 1) * Math.min(heli.kmh, 200) / 5000;
-      chopper.blades.forEach((blade, k) => { blade.rotation.z = flap + (heli.rpm < 0.3 ? Math.sin(time * 2.6 + k * 2) * Math.min(heli.kmh, 150) / 6000 : 0); });
+      if (!wreck) {
+        const spinning = smoothstep(0.3, 0.85, heli.rpm);
+        heli.rotorAngle += Math.min(heli.rpm * 41 * dt, 0.55);
+        chopper.rotor.rotation.y = heli.rotorAngle;
+        chopper.disc.rotation.y = heli.rotorAngle * 0.15;
+        chopper.bladeMaterial.opacity = chopper.tipMaterial.opacity = 1 - 0.8 * spinning;
+        chopper.bladeMaterial.depthWrite = chopper.tipMaterial.depthWrite = spinning < 0.5;
+        chopper.disc.material.opacity = 0.75 * spinning;
+        // Stopped blades droop under their own weight; at speed they cone up a little. Wind makes parked blades bob.
+        const flap = -0.065 * (1 - smoothstep(0.15, 0.7, heli.rpm)) + 0.035 * smoothstep(0.7, 1, heli.rpm) + Math.sin(time * 3 + 1) * Math.min(heli.kmh, 200) / 5000;
+        chopper.blades.forEach((blade, k) => { blade.rotation.z = flap + (heli.rpm < 0.3 ? Math.sin(time * 2.6 + k * 2) * Math.min(heli.kmh, 150) / 6000 : 0); });
+      }
 
       // Lights: flashing red beacons whenever it's running, steady nav lights, landing light and searchlight (L)
       const running = heli.rpm > 0.02 || heli.occupied;
@@ -6499,8 +6643,10 @@
       chopper.beaconMaterial.emissiveIntensity = flash;
       chopper.navRed.emissiveIntensity = chopper.navGreen.emissiveIntensity = chopper.navWhite.emissiveIntensity = running ? 3 : 0;
       chopper.lampMaterial.emissiveIntensity = heli.occupied && car.lights ? 8 : 0;
-      chopper.pilot.visible = heli.occupied && !boarding.active && !(heli.cameraMode === 'cockpit' && game.viewBlend < 0.5);
-      chopper.door.rotation.y = heli.door * HELI_DOOR.swing;       // the pilot's door swings out to the right
+      if (!wreck) {
+        chopper.pilot.visible = heli.occupied && !boarding.active && !(heli.cameraMode === 'cockpit' && game.viewBlend < 0.5);
+        chopper.door.rotation.y = heli.door * HELI_DOOR.swing;     // the pilot's door swings out to the right
+      }
 
       // The camera ball keeps the tornado in view
       _heliPoint.set(tornado.position.x, tornado.position.y + 25, tornado.position.z);
@@ -6551,6 +6697,225 @@
       }
     }
 
+
+    // =====================================================================
+    // 20d. EJECTING – the helicopter has a crew escape system like the Kamov Ka-50's K-37-800: press X twice
+    // (or tap Eject twice) and the rotor blades are blown off, then the roof hatch and door, then a rocket
+    // pulls your seat out and a parachute opens. The empty helicopter falls out of the sky. The sequence
+    // itself (timings, physics, parachute, camera) lives in js/helicopter-ejection.js.
+    // =====================================================================
+    const EJECT_ARM_TIME = 2.5;                // seconds the first press keeps the handle armed
+    const eject = {
+      active: false,                           // you've ejected and haven't touched down yet
+      armedUntil: -1,
+      prediction: null, predictTimer: 0,       // is it safe to eject right now? (checked while armed)
+      deathTimer: 0, deathReason: '',
+      handoff: 0,                              // after landing: the camera eases from the chase view to your eyes
+      handoffPos: new THREE.Vector3(), handoffQuat: new THREE.Quaternion(),
+    };
+    const _ejectWind = new THREE.Vector2(), _ejectSeat = new THREE.Vector3();
+
+    // The ground the seat, the pilot and the falling parts land on: the field, the pad and the shelter's roof
+    function ejectionGround(x, z) {
+      const h = surfaceHeight(x, z);
+      return isNearShelter(x, z, 0) ? Math.max(h, SHELTER_FLOOR + SHELTER.height + 0.35) : h;
+    }
+
+    // The air the parachute (and the smoke) drift in: the tornado's winds and updraft, and the storm breeze
+    function ejectionWind(p, out) {
+      getTornadoWind(p.x, p.z, _ejectWind);
+      const tornadoMs = Math.hypot(_ejectWind.x, _ejectWind.y) * 50;
+      const breeze = 5 + 3 * Math.sin(time * 0.7);
+      const distance = Math.hypot(p.x - tornado.position.x, p.z - tornado.position.z);
+      const updraft = tornadoMs * 0.35 * smoothstep(tornado.windReach * 2.5, tornado.windReach * 0.5, distance);
+      return out.set(_ejectWind.x * 50 + BREEZE.x * breeze, updraft, _ejectWind.y * 50 + BREEZE.y * breeze);
+    }
+
+    const ejection = new HelicopterEjectionSystem({
+      scene, camera, renderer,
+      controlCamera: false,                    // updateCamera reads its pose, so the bird's-eye view still works
+      helicopter: chopper.root,
+      rotor: chopper.rotor,
+      rotorBlades: chopper.blades,
+      canopy: [chopper.hatch, chopper.door],
+      pilotSeats: [{ seat: chopper.pilotSeat, pilot: chopper.pilot }],
+      rotorOmega: () => heli.rpm * 41,          // the same speed the rotor is drawn turning at
+      helicopterVelocity: () => heli.velocity,
+      groundHeight: ejectionGround,
+      wind: ejectionWind,
+      // steering under the parachute: A/D (or the stick) turn, W speeds up, S brakes
+      input: () => ({
+        x: clamp((isDown('KeyD') || isDown('ArrowRight') ? 1 : 0) - (isDown('KeyA') || isDown('ArrowLeft') ? 1 : 0) + stick.x, -1, 1),
+        y: clamp((isDown('KeyW') || isDown('ArrowUp') ? 1 : 0) - (isDown('KeyS') || isDown('ArrowDown') ? 1 : 0) + stick.y, -1, 1),
+      }),
+      // the seat goes up through the roof hatch and out over the pilot's door, ahead of the engine cowling
+      rocket: { direction: new THREE.Vector3(0, 1, -0.2), divergence: THREE.MathUtils.degToRad(16) },
+      flashLight: false,                       // glowing particles only: one more light would slow every blade of grass
+      onEvent: onEjectionEvent,
+    });
+
+    const unsafeReason = (p) => p.reason === 'belowMinimum' ? 'too low' : 'you would hit the ground before the parachute opens';
+
+    // X: the first press arms the handle, a second press within a couple of seconds fires it. Once only.
+    function pullEjectHandle() {
+      if (!heli.occupied || boarding.active || game.state !== 'playing' || game.paused || ejection.used) return;
+      if (time > eject.armedUntil) {
+        eject.armedUntil = time + EJECT_ARM_TIME;
+        eject.prediction = ejection.predict();
+        eject.predictTimer = 0.25;
+        playEjectionSound('thud', 0, 0.15);    // the click of the safety catch
+        return;
+      }
+      eject.armedUntil = -1;
+      heli.occupied = false;
+      heli.ejected = true;
+      eject.active = true;
+      eject.deathTimer = 0;
+      chopper.pilot.visible = false;           // the pilot isn't drawn once you eject: just the seat and the parachute
+      chopper.door.rotation.y = 0;
+      ejection.trigger({ position: _firstPos, quaternion: _firstQuat });   // the view starts where you are looking from
+    }
+
+    function onEjectionEvent(type, info) {
+      const near = (p) => camera.position.distanceTo(p);
+      switch (type) {
+        case 'rotorJettison':
+          chopper.disc.visible = false;
+          chopper.bladeMaterial.opacity = chopper.tipMaterial.opacity = 1;
+          chopper.bladeMaterial.depthWrite = chopper.tipMaterial.depthWrite = true;
+          heli.rpm *= 0.3;                     // nothing left for the engine to drive but the tail rotor
+          playEjectionSound('bang', near(info.position), 1);
+          break;
+        case 'canopyJettison':
+          playEjectionSound('bang', near(chopper.root.position), 0.6);
+          break;
+        case 'extraction':
+          playEjectionSound('rocket', 0, 1);
+          break;
+        case 'parachute':
+          playEjectionSound('chute', 0, 1);
+          showToast(touch.on ? 'Parachute open – steer with the stick' : 'Parachute open – steer with A / D, W faster, S brake');
+          break;
+        case 'landed': {
+          const hard = Math.max(0, info.sink - 6) * 10 + Math.max(0, info.speed - 9) * 4;   // dropping fast, or dragged by the wind
+          if (hard > 0) {
+            player.health -= hard;
+            game.hurtFlash = 1;
+            game.impact = Math.max(game.impact, 0.4);
+          }
+          showToast(info.hard ? 'Hard landing!' : 'Down safely!');
+          playEjectionSound('thud', 0, 0.4);
+          break;
+        }
+        case 'groundImpact':
+          game.hurtFlash = 1;
+          game.impact = 1;
+          eject.deathTimer = 1.4;              // let you see it before the game ends
+          eject.deathReason = ejection.belowMinimum ? 'You ejected too low – the parachute had no time to open.'
+            : info.beforeParachute ? 'You ejected too low and hit the ground before your parachute opened.'
+            : 'You hit the ground too fast under a half-open parachute.';
+          playEjectionSound('thud', 0, 1);
+          break;
+        case 'airframeCrash':
+          heli.crashed = true;
+          if (info.exploded) {
+            playEjectionSound('bang', near(info.position), 2.2);
+            game.impact = Math.max(game.impact, clamp(40 / near(info.position), 0.1, 0.8));
+            if (eject.active || ejection.state === 'complete') showToast('The empty helicopter went down');
+          }
+          break;
+        case 'complete':
+          if (info.outcome !== 'landed') break;
+          // You're on your feet: back to walking, from where you came down
+          eject.active = false;
+          eject.handoff = 1;
+          eject.handoffPos.copy(_firstPos);
+          eject.handoffQuat.copy(_firstQuat);
+          player.position.set(info.position.x, 0, info.position.z);
+          player.position.y = groundHeightAt(player.position);
+          player.yaw = info.heading;
+          player.pitch = -0.1;
+          chopper.pilot.visible = false;
+          break;
+      }
+    }
+
+    // Restarting: blades, hatch, door, seat and pilot go back in the helicopter (called from resetGame)
+    function resetEjection() {
+      ejection.reset();
+      Object.assign(eject, { active: false, armedUntil: -1, prediction: null, deathTimer: 0, handoff: 0 });
+      heli.ejected = false;
+      chopper.disc.visible = true;
+      chopper.setPilotPose('seated');
+      chopper.pilot.visible = false;
+    }
+
+    // Every frame while the escape system is running (called from simulate)
+    function updateEjection(dt) {
+      if (game.paused) return;
+      // while armed, keep checking whether it's safe (for the warning)
+      if (time < eject.armedUntil && heli.occupied) {
+        eject.predictTimer -= dt;
+        if (eject.predictTimer <= 0) { eject.prediction = ejection.predict(); eject.predictTimer = 0.25; }
+      } else if (!heli.occupied) {
+        eject.armedUntil = -1;
+      }
+      ejection.smokeBrightness = sharedUniforms.uDaylight.value;   // smoke is dark at night
+      ejection.update(dt);
+      if (!ejection.used) return;
+
+      // The pilot's arms and legs: seated on the rocket, hanging under the canopy, standing once down
+      const run = ejection.runs[0];
+      const pose = run.state === 'parachute' || run.state === 'impact' ? 'hanging' : run.state === 'landed' ? 'standing' : 'seated';
+      chopper.setPilotPose(pose, 1 - Math.exp(-(pose === 'standing' ? 6 : 3) * dt));
+      if (eject.active) {
+        // you are the pilot: the HUD, the tornado's winds and the bird's-eye marker follow you
+        const centre = ejection.pilotPosition ?? chopper.root.position;
+        player.position.set(centre.x, centre.y - 0.9, centre.z);
+        if (run.state === 'parachute' || run.state === 'landed') player.yaw = run.heading;
+      }
+      if (eject.deathTimer > 0 && game.state === 'playing') {
+        eject.deathTimer -= dt;
+        if (eject.deathTimer <= 0) {
+          player.health = 0;
+          gameOver(eject.deathReason, 'Ejected too low!');
+        }
+      }
+    }
+
+    // The bangs of the charges, the rocket's roar, the canopy snapping open, landing
+    function playEjectionSound(kind, distance, size) {
+      if (!sound.ctx) return;
+      const ctx = sound.ctx;
+      const start = ctx.currentTime + distance / 343;
+      const noise = (buffer, type, frequency, peak, attack, decay, length) => {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = type;
+        filter.frequency.value = frequency;
+        const envelope = ctx.createGain();
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(peak, start + attack);
+        envelope.gain.setTargetAtTime(0, start + attack + length, decay);
+        source.connect(filter).connect(envelope).connect(sound.master);
+        source.start(start, Math.random() * 2);
+        source.stop(start + attack + length + decay * 8);
+      };
+      const loud = clamp(1.2 - distance / 400, 0.15, 1.2) * size;
+      if (kind === 'bang') {
+        noise(sound.white, 'lowpass', 3200, loud * 0.9, 0.003, 0.08, 0.01);    // the crack of the charge
+        noise(sound.brown, 'lowpass', 260, loud * 1.2, 0.01, 0.35, 0.05);       // and its boom
+      } else if (kind === 'rocket') {
+        noise(sound.white, 'bandpass', 900, 0.9, 0.02, 0.15, 0.4);              // the motor's roar
+        noise(sound.brown, 'lowpass', 400, 1.1, 0.02, 0.25, 0.4);
+      } else if (kind === 'chute') {
+        noise(sound.white, 'bandpass', 500, 0.25, 0.4, 0.2, 0.5);               // canopy streaming out...
+        noise(sound.brown, 'lowpass', 180, 0.9, 1.0, 0.12, 0.05);               // ...and snapping open
+      } else if (kind === 'thud') {
+        noise(sound.brown, 'lowpass', 150, loud * 1.1, 0.005, 0.2, 0.02);
+      }
+    }
 
     // =====================================================================
     // 20c. GETTING IN AND OUT – you walk to the door, it swings open, you climb in, and it slams shut
@@ -6894,10 +7259,21 @@
         updateBoardingCamera(dt);
       } else if (heli.occupied) {
         updateHeliCamera(dt);
+      } else if (eject.active) {
+        // ejecting: the escape system's camera rides out with the seat, then chases the parachute
+        _firstPos.copy(ejection.cameraPosition);
+        _firstQuat.copy(ejection.cameraQuaternion);
       } else if (car.occupied) {
         updateCarCamera(dt);
       } else {
         footCamera(p, player.yaw, player.pitch);
+        if (eject.handoff > 0) {
+          // just landed: glide from the chase view down to your own eyes
+          eject.handoff = Math.max(0, eject.handoff - dt / 1.3);
+          const e = smoothstep(0, 1, eject.handoff);
+          _firstPos.lerp(eject.handoffPos, e);
+          _firstQuat.slerp(eject.handoffQuat, e);
+        }
       }
       // ...and shaking when the tornado is close (less inside the heavy SUV)
       const shake = (game.state === 'playing' ? Math.pow(game.danger, 2) * (car.occupied || heli.occupied ? 0.08 : 0.22) : 0) + game.impact * 0.5 +
@@ -7006,14 +7382,15 @@
       hud.timer.textContent = `${Math.floor(game.timeSurvived)} s`;
       hud.wind.textContent = player.sheltered ? 'sheltered' : `${Math.round(windSpeedHere() * 180)} km/h`;
       hud.stormName.textContent = `EF${storm.ef} ${tornado.type.short} · ${storm.width} m`;
-      viewName.textContent = game.view === 'top' ? "Bird's-eye" : heli.occupied ? (heli.cameraMode === 'chase' ? 'Chase camera' : 'Cockpit')
+      viewName.textContent = game.view === 'top' ? "Bird's-eye" : eject.active ? 'Parachute' : heli.occupied ? (heli.cameraMode === 'chase' ? 'Chase camera' : 'Cockpit')
         : !car.occupied ? 'First-person' : car.cameraMode === 'chase' ? 'Chase camera' : "Driver's seat";
       hud.clock.textContent = formatHour(storm.hour);
 
       // SUV read-outs and the "press F" prompt
       hud.carRows.classList.toggle('hidden', !car.occupied);
       hud.heliRows.classList.toggle('hidden', !heli.occupied);
-      hud.helpWalk.classList.toggle('hidden', car.occupied || heli.occupied);
+      hud.helpWalk.classList.toggle('hidden', car.occupied || heli.occupied || eject.active);
+      $('helpChute').classList.toggle('hidden', !eject.active || touch.on);
       hud.helpDrive.classList.toggle('hidden', !car.occupied);
       hud.helpFly.classList.toggle('hidden', !heli.occupied);
       let prompt = '', nearby = '';
@@ -7022,7 +7399,11 @@
         hud.heliAirspeed.textContent = `${Math.round(heli.airspeed * 3.6)} km/h`;
         hud.heliRotor.textContent = `${Math.round(heli.rpm * 100)}%`;
         hud.heliRotor.className = heli.rpm > 0.97 ? 'safe' : '';
-        if (heli.liftTime > 0.2) prompt = '⚠ The tornado is tearing at the helicopter – fly away!';
+        if (time < eject.armedUntil) {
+          const again = touch.on ? 'tap Eject again' : 'press X again';
+          prompt = eject.prediction && !eject.prediction.safe ? `⚠ EJECT ARMED – ${again} · too low, the parachute may not open in time!`
+            : `⚠ EJECT ARMED – ${again} to eject`;
+        } else if (heli.liftTime > 0.2) prompt = '⚠ The tornado is tearing at the helicopter – fly away!';
         else if (heli.kmh > 120 && !heli.landed) prompt = '⚠ Severe turbulence – you are too close to the funnel';
         else if (heli.rpm < 0.97) prompt = `Rotor spinning up… ${Math.round(heli.rpm * 100)}%`;
         else if (heli.landed) prompt = touch.on ? 'Hold Up to take off' : 'Hold Space to take off · F to get out';
@@ -7033,9 +7414,17 @@
         hud.carAnchors.className = car.anchors > 0.98 ? 'safe' : '';
         if (car.liftTime > 0.2) prompt = touch.on ? '⚠ The wind is lifting the SUV – tap Anchors!' : '⚠ The wind is lifting the SUV – press G to drop the anchors!';
         else if (car.anchors > 0.98) prompt = touch.on ? 'Anchored. Tap Anchors to raise them and drive' : 'Anchored. Press G to raise the anchors and drive';
+      } else if (eject.active) {
+        const run = ejection.runs[0];
+        const height = Math.max(0, Math.round(player.position.y - ejectionGround(player.position.x, player.position.z)));
+        if (run?.state === 'parachute') {
+          prompt = `Parachute · ${height} m · ${touch.on ? 'steer with the stick (up = faster, down = brake)' : 'A / D steer · W faster · S brake'}`;
+        } else if (run?.state === 'rocket' || run?.state === 'freefall' || run?.state === 'seated') {
+          prompt = `EJECTING · ${height} m`;
+        }
       } else if (game.state === 'playing') {
         const carDistance = Math.hypot(player.position.x - car.position.x, player.position.z - car.position.z);
-        const heliClose = heli.landed && !heli.crashed && heliDistance() < 5;
+        const heliClose = heli.landed && !heli.crashed && !heli.ejected && heliDistance() < 5;
         if (heliClose && (carDistance > 4.5 || heliDistance() < carDistance)) nearby = 'heli';
         else if (carDistance < 4.5) nearby = 'car';
         if (nearby) prompt = touch.on ? `Tap ${nearby === 'heli' ? 'Fly' : 'Drive'} to get in the storm-chaser ${nearby === 'heli' ? 'helicopter' : 'SUV'}`
@@ -7052,11 +7441,11 @@
         hud.status.textContent = 'SAFE in the shelter';
         hud.status.className = 'safe';
       } else if (inDanger) {
-        hud.status.textContent = heli.occupied ? (heli.landed ? 'DANGER! Take off and get away!' : 'DANGER! Fly away from the funnel!')
+        hud.status.textContent = eject.active ? 'DANGER! Steer away from the funnel!' : heli.occupied ? (heli.landed ? 'DANGER! Take off and get away!' : 'DANGER! Fly away from the funnel!')
           : car.occupied ? (car.anchors > 0.98 ? 'Anchored – hold on!' : 'DANGER! Drive or anchor!') : 'DANGER! Run!';
         hud.status.className = car.occupied && car.anchors > 0.98 ? 'caution' : 'danger';
       } else {
-        hud.status.textContent = heli.occupied ? 'Flying the storm' : car.occupied ? 'Chasing the storm' : 'Outside – find the shelter';
+        hud.status.textContent = eject.active ? (ejection.runs[0]?.state === 'parachute' ? 'Under the parachute' : ejection.runs[0]?.outcome === 'impact' ? 'Hit the ground' : 'Ejecting!') : heli.occupied ? 'Flying the storm' : car.occupied ? 'Chasing the storm' : 'Outside – find the shelter';
         hud.status.className = 'caution';
       }
       hud.warning.style.display = inDanger ? 'block' : 'none';
@@ -7366,6 +7755,7 @@
       updateBoarding(dt);
       updateCar(dt);
       updateHeli(dt);
+      updateEjection(dt);
       updatePlayer(dt);
       updateCamera(dt);
       grassUniforms.uGrassCenter.value.set(player.position.x, player.position.z);
@@ -7413,7 +7803,7 @@
     // Prepare the shaders both with and without the spotlight, so switching the lights on doesn't stutter
     // (torn-out tree meshes are hidden until a tree comes down, so show them while preparing too)
     const hiddenForNow = InstancePool.all.flatMap((pool) => pool.meshes).filter((mesh) => !mesh.visible);
-    hiddenForNow.push(chopper.pilot);
+    hiddenForNow.push(chopper.pilot, ...ejection.chutes.map((c) => c.group));
     for (const mesh of hiddenForNow) mesh.visible = true;
     torch.visible = true;
     renderer.compile(scene, camera);
@@ -7428,7 +7818,7 @@
     window.tornadoGame = {
       SETTINGS, storm, applyStorm, applyTimeOfDay, player, tornado, car, suv, game, switchView, renderer, scene, camera,
       composer, frame, simulate, grass, startGame, heli, chopper, helipad, HELI, HELIPAD, trees, dust, woodChunks, leafChunks, resetTrees, strikeLightning, openSettings, closeSettings, enterOrLeaveCar, toggleAnchors, keysDown, terrainHeight,
-      boarding,
+      boarding, ejection, eject, pullEjectHandle,
     };
   </script>
 </body>
