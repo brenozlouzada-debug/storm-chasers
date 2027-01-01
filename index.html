@@ -5851,6 +5851,11 @@
       wheelTurn: 0, rock: 0, liftTime: 0, tumble: 0, lights: false,
       pitch: 0, roll: 0, squat: 0,
       door: 0,                         // the driver's door: 0 = shut, 1 = wide open
+      vy: 0, airborne: false, airTime: 0,   // falling: vertical speed (m/s), off the ground?, for how long
+      airF: 0, airR: 0,                // while in the air: how far the nose / the right side is raised (m)
+      squash: 0, squashV: 0,           // the suspension: how far it's squashed (m) and how fast that's changing
+      slope: 0,                        // how steep the ground is along the SUV (rise per metre; + = nose up)
+      groundY: 0, lastGroundY: null, lastLanding: 0,
     };
     const suv = createSUV();
     scene.add(suv.root);
@@ -6622,6 +6627,8 @@
     }
     const onHelipad = (x, z, margin = 0) => Math.abs(x - HELIPAD.x) < HELIPAD.half + margin && Math.abs(z - HELIPAD.z) < HELIPAD.half + margin;
     // The ground you stand, drive or land on: the pad's top or the field
+    const GRAVITY = 9.81;              // m/s², pulling everything the SUV and the player do back down
+
     function surfaceHeight(x, z) {
       return onHelipad(x, z) ? HELIPAD.top : terrainHeight(x, z);
     }
@@ -7537,6 +7544,7 @@
       health: 100,
       sheltered: false,
       bobPhase: 0,                    // the gentle up-and-down of walking
+      vy: 0,                          // falling speed (m/s, + = up)
     };
 
     const game = {
@@ -7557,6 +7565,7 @@
       player.yaw = PLAYER_START.yaw;
       player.pitch = 0.12;          // looking slightly up at the storm
       player.health = 100;
+      player.vy = 0;
       player.sheltered = false;
       tornado.distanceTravelled = 0;
       game.startTime = time;
@@ -7572,6 +7581,9 @@
       car.position.set(SUV_START.x, terrainHeight(SUV_START.x, SUV_START.z), SUV_START.z);
       car.heading = SUV_START.heading;
       car.speed = car.steer = car.anchors = car.anchorTarget = car.liftTime = car.tumble = 0;
+      car.vy = car.airTime = car.squash = car.squashV = car.slope = car.lastLanding = 0;
+      car.airborne = false;
+      car.lastGroundY = null;
       car.slide.set(0, 0);
       car.occupied = false;
       resetEjection();              // blades, hatch and seat back on the helicopter (section 20d)
@@ -7976,7 +7988,32 @@
         moveZ += _push.y * force;
       }
       moveWithCollisions(moveX * dt, moveZ * dt);
-      player.position.y = lerp(player.position.y, groundHeightAt(player.position), clamp(dt * 12, 0, 1));
+      fallOrStep(dt);
+    }
+
+    // Gravity on foot: step up onto anything low, but where the ground drops away (a step down, an edge) you fall
+    // at 9.81 m/s² and land; a long fall hurts
+    function fallOrStep(dt) {
+      const ground = groundHeightAt(player.position), p = player.position;
+      if (player.vy === 0 && p.y <= ground + 0.45) {
+        // on your feet: walk up and down slopes and stairs (anything up to a big step)
+        p.y = lerp(p.y, ground, clamp(dt * 14, 0, 1));
+        if (ground - p.y > 0.6) p.y = ground - 0.6;               // (never sink far into the ground)
+        return;
+      }
+      p.y += player.vy * dt - 0.5 * GRAVITY * dt * dt;
+      player.vy -= GRAVITY * dt;
+      if (p.y <= ground) {
+        const impact = -player.vy;
+        p.y = ground; player.vy = 0;
+        player.lastLanding = impact;
+        if (impact > 3) game.impact = Math.max(game.impact, clamp(impact / 14, 0.1, 0.6));
+        if (impact > 7.7) {                                       // more than about a 3 m drop
+          player.health -= (impact - 7.7) * 9;
+          game.hurtFlash = 1;
+          showToast('Ouch – that was a long way down!');
+        }
+      }
     }
 
     // Move in small steps and push the player back out of anything they touch,
@@ -8145,9 +8182,14 @@
       car.anchors = clamp(car.anchors + Math.sign(car.anchorTarget - car.anchors) * dt / ANCHOR_TIME, 0, 1);
       const anchored = car.anchorTarget === 1 || car.anchors > 0.02;
 
+      // In the air (properly off the ground, not just skimming a bump) the wheels can't push, brake or steer
+      const flying = car.airborne && (car.airTime > 0.08 || car.position.y - car.groundY > 0.12);
+
       // ---- Engine and brakes ----
       if (anchored) {
         car.speed *= Math.exp(-8 * dt);              // spikes in the ground: you're not going anywhere
+      } else if (flying) {
+        car.speed -= car.speed * Math.abs(car.speed) * 0.0004 * dt;   // only air drag
       } else if (throttle > 0) {
         if (car.speed < -0.3) car.speed = Math.min(0, car.speed + CAR.brake * dt);
         else car.speed += CAR.accel * throttle * (1 - (Math.max(car.speed, 0) / CAR.maxSpeed) ** 2) * dt;   // (keeps pulling hard until near top speed)
@@ -8158,8 +8200,17 @@
         const drag = 0.9 + car.speed * car.speed * 0.004;   // rolling resistance + air drag
         car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), drag * dt);
       }
-      if (handbrake) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), 18 * dt);
+      if (handbrake && !flying) car.speed -= Math.sign(car.speed) * Math.min(Math.abs(car.speed), 18 * dt);
       car.braking = handbrake || (throttle < 0 && car.speed > 0.3) || (throttle > 0 && car.speed < -0.3);
+
+      // ---- Gravity on slopes: uphill slows the SUV down, downhill speeds it up (and it rolls if you let it).
+      //      Stopped with your foot off the pedals, the brakes hold it. ----
+      if (!anchored && !flying) {
+        const pull = -GRAVITY * car.slope / Math.sqrt(1 + car.slope * car.slope);   // g × sin(slope)
+        const holding = throttle === 0 && Math.abs(car.speed) < 0.5 && Math.abs(car.slope) < 0.36;
+        if (holding) car.speed *= Math.exp(-6 * dt);
+        else car.speed += pull * dt;
+      }
 
       // ---- Steering: the faster you go, the less the front wheels need to turn ----
       // (limited so the SUV never swings round faster than turnRate, which only drops a little at top speed,
@@ -8167,7 +8218,7 @@
       const turnCap = lerp(CAR.turnRate, CAR.turnRateFast, clamp(Math.abs(car.speed) / CAR.maxSpeed, 0, 1));
       const maxSteer = Math.min(CAR.maxSteer, Math.atan((turnCap * CAR.wheelBase) / Math.max(Math.abs(car.speed), 0.01)));
       car.steer += clamp(steerInput * maxSteer - car.steer, -CAR.steerSpeed * dt, CAR.steerSpeed * dt);
-      car.heading += (car.speed / CAR.wheelBase) * Math.tan(car.steer) * dt;
+      if (!flying) car.heading += (car.speed / CAR.wheelBase) * Math.tan(car.steer) * dt;   // (in the air, steering does nothing)
 
       // ---- The tornado's wind slides the SUV sideways (unless the anchors hold it) ----
       getTornadoWind(car.position.x, car.position.z, _carWind);
@@ -8190,11 +8241,88 @@
         car.liftTime = Math.max(0, car.liftTime - dt);
       }
 
-      moveCar(
-        (-Math.sin(car.heading) * car.speed + car.slide.x) * dt,
-        (-Math.cos(car.heading) * car.speed + car.slide.y) * dt
-      );
+      const vx = -Math.sin(car.heading) * car.speed + car.slide.x, vz = -Math.cos(car.heading) * car.speed + car.slide.y;
+      moveCar(vx * dt, vz * dt);
+      updateCarFall(dt, vx, vz, anchored);
       updateCarModel(dt, kmh);
+    }
+
+    // The ground under the SUV's four wheels (front-left, front-right, back-left, back-right) → its height and tilt
+    const carGround = { front: 0, back: 0, left: 0, right: 0, y: 0 };
+    function measureCarGround() {
+      const fx = -Math.sin(car.heading), fz = -Math.cos(car.heading), rx = Math.cos(car.heading), rz = -Math.sin(car.heading);
+      const p = car.position;
+      const fl = surfaceHeight(p.x + fx * 1.5 - rx * 0.9, p.z + fz * 1.5 - rz * 0.9), fr = surfaceHeight(p.x + fx * 1.5 + rx * 0.9, p.z + fz * 1.5 + rz * 0.9);
+      const bl = surfaceHeight(p.x - fx * 1.5 - rx * 0.9, p.z - fz * 1.5 - rz * 0.9), br = surfaceHeight(p.x - fx * 1.5 + rx * 0.9, p.z - fz * 1.5 + rz * 0.9);
+      carGround.front = (fl + fr) / 2; carGround.back = (bl + br) / 2;
+      carGround.left = (fl + bl) / 2; carGround.right = (fr + br) / 2;
+      carGround.y = (carGround.front + carGround.back) / 2;
+      return carGround;
+    }
+
+    // Gravity: the SUV follows the ground only as long as gravity can keep it there. Over a crest or off an edge
+    // taken fast, the ground drops away quicker than it can fall, so it flies, comes down at 9.81 m/s² and lands on
+    // its springs (hard landings hurt).
+    function updateCarFall(dt, vx, vz, anchored) {
+      const ground = measureCarGround();
+      const p = car.position;
+      car.slope = (ground.front - ground.back) / 3;
+      // How fast the ground under the SUV is rising or falling as it drives along. From the terrain's slope along its
+      // path, where there's a little step (such as the helipad's edge) that the tyres just ride up...
+      const speed = Math.hypot(vx, vz);
+      let slopeVy = 0;
+      if (speed > 0.05) {
+        const ux = vx / speed, uz = vz / speed;
+        slopeVy = (terrainHeight(p.x + ux * 1.5, p.z + uz * 1.5) - terrainHeight(p.x - ux * 1.5, p.z - uz * 1.5)) / 3 * speed;
+      }
+      // ...otherwise from how much the ground under it actually moved since the last frame
+      const measured = car.lastGroundY === null ? slopeVy : (ground.y - car.lastGroundY) / dt;
+      const groundVy = measured - slopeVy > 2.5 ? slopeVy : measured;
+      car.lastGroundY = ground.y;
+      car.groundY = ground.y;
+
+      if (anchored || boarding.active) {
+        p.y = ground.y; car.vy = 0; car.airborne = false; car.airTime = 0;
+      } else if (!car.airborne) {
+        // On its wheels the ground carries it, as long as the ground never drops away faster than gravity could
+        // pull the SUV down after it: over a crest (or off an edge) taken fast it does, and the SUV takes off
+        const groundAccel = (groundVy - car.vy) / dt;
+        if (groundAccel < -(GRAVITY + 1.5)) {
+          car.airborne = true; car.airTime = 0;          // keeps the vertical speed and the tilt it had
+          car.airF = ground.front - ground.back; car.airR = ground.right - ground.left;
+        } else {
+          p.y = ground.y;
+          car.vy = groundVy;
+        }
+      }
+      if (car.airborne) {
+        car.airTime += dt;
+        p.y += car.vy * dt - 0.5 * GRAVITY * dt * dt;    // falling at 9.81 m/s²
+        car.vy -= GRAVITY * dt;
+        // in the air the nose slowly drops to follow the way it's moving
+        const along = clamp(car.vy / Math.max(Math.abs(car.speed), 3), -0.6, 0.4) * 3;
+        car.airF = lerp(car.airF, along, clamp(dt * 1.2, 0, 1));
+        car.airR = lerp(car.airR, 0, clamp(dt * 1.2, 0, 1));
+        if (p.y <= ground.y) {                           // touchdown
+          const impact = Math.max(0, slopeVy - car.vy);  // m/s it hits the ground with
+          car.lastLanding = impact;
+          p.y = ground.y; car.vy = slopeVy; car.airborne = false; car.airTime = 0;
+          car.squashV += Math.min(impact, 14) * 0.55;
+          if (impact > 2.5) {
+            playCarCrash(car.occupied ? 0 : Math.hypot(p.x - player.position.x, p.z - player.position.z), clamp((impact - 2) / 8, 0.15, 1.2), false);
+            if (car.occupied) game.impact = Math.max(game.impact, clamp(impact / 10, 0.2, 1));
+          }
+          if (car.occupied && impact > 9) {              // a fall of more than about 4 m
+            player.health -= (impact - 9) * 6;
+            game.hurtFlash = 1;
+            showToast('Hard landing!');
+          }
+        }
+      }
+      // The springs: squash on landing, bounce back, and hang down while it's in the air
+      const rest = car.airborne ? -0.06 : 0;
+      car.squashV += (-(car.squash - rest) * 180 - car.squashV * 14) * dt;
+      car.squash = clamp(car.squash + car.squashV * dt, -0.08, 0.2);
     }
 
     // Place the 3D model: follow the ground's slope, spin the wheels, move the anchors and gadgets
@@ -8209,14 +8337,13 @@
       const rx = Math.cos(car.heading), rz = -Math.sin(car.heading);
       const p = car.position;
       // Ground height under each wheel → how the SUV tilts
-      const hFront = (surfaceHeight(p.x + fx * 1.5 - rx * 0.9, p.z + fz * 1.5 - rz * 0.9) + surfaceHeight(p.x + fx * 1.5 + rx * 0.9, p.z + fz * 1.5 + rz * 0.9)) / 2;
-      const hBack = (surfaceHeight(p.x - fx * 1.5 - rx * 0.9, p.z - fz * 1.5 - rz * 0.9) + surfaceHeight(p.x - fx * 1.5 + rx * 0.9, p.z - fz * 1.5 + rz * 0.9)) / 2;
-      const hLeft = (surfaceHeight(p.x + fx * 1.5 - rx * 0.9, p.z + fz * 1.5 - rz * 0.9) + surfaceHeight(p.x - fx * 1.5 - rx * 0.9, p.z - fz * 1.5 - rz * 0.9)) / 2;
-      const hRight = (surfaceHeight(p.x + fx * 1.5 + rx * 0.9, p.z + fz * 1.5 + rz * 0.9) + surfaceHeight(p.x - fx * 1.5 + rx * 0.9, p.z - fz * 1.5 + rz * 0.9)) / 2;
-      if (game.state !== 'gameover' || !car.occupied) p.y = (hFront + hBack) / 2;
+      const ground = measureCarGround();
+      // (its height comes from updateCarFall)
+      const rise = car.airborne ? car.airF : ground.front - ground.back;       // in the air it keeps the tilt it flew off with
+      const lean = car.airborne ? car.airR : ground.right - ground.left;
 
-      _carForward.set(fx * 3, hFront - hBack, fz * 3).normalize();
-      _carRight.set(rx * 1.8, hRight - hLeft, rz * 1.8).normalize();
+      _carForward.set(fx * 3, rise, fz * 3).normalize();
+      _carRight.set(rx * 1.8, lean, rz * 1.8).normalize();
       _carNormal.crossVectors(_carRight, _carForward).normalize();
       _carRight.crossVectors(_carForward, _carNormal).normalize();
       _carMatrix.makeBasis(_carRight, _carNormal, _carForward.negate());   // columns: x = right, y = up, z = back
@@ -8235,7 +8362,8 @@
       const gustRock = Math.sin(time * 9.3) * 0.5 + Math.sin(time * 5.1 + 1) * 0.5;
       const rock = Math.min(car.rock, 1.8) * (0.006 + 0.03 * (1 - car.anchors)) * gustRock;
       suv.body.rotation.set(car.pitch, 0, car.roll + rock);
-      suv.body.position.y = -0.07 * car.anchors;
+      suv.body.position.y = -0.07 * car.anchors - car.squash * 0.8;          // (the springs take the rest)
+      car.pitch -= car.squashV * 0.004;                                      // the nose dips as it lands
 
       // Wheels roll with the speed; front wheels show the steering
       car.wheelTurn -= (car.speed / CAR.wheelRadius) * dt;
