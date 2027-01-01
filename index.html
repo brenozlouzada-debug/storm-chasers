@@ -5832,8 +5832,11 @@
     // The SUV's size and handling
     const CAR = {
       wheelRadius: 0.43, wheelBase: 3.0,
-      maxSpeed: 32, maxReverse: 8,     // m/s (32 m/s = 115 km/h)
-      accel: 7, brake: 15,             // m/s²
+      maxSpeed: 34, maxReverse: 9,     // m/s (34 m/s = 122 km/h)
+      accel: 11, brake: 16,            // m/s² (0 to 100 km/h in about 3.5 s)
+      maxSteer: 0.78,                  // radians the front wheels can turn at low speed
+      grip: 15,                        // m/s² of sideways grip in a turn (about 1.5 g: it corners like a rally car)
+      steerSpeed: 4.5,                 // radians per second the steering moves
       halfWidth: 1.18, halfLength: 2.8,
     };
     const car = {
@@ -5864,9 +5867,10 @@
       hub: new THREE.Vector3(0, 2.98, 0.15),     // where the main rotor turns
       tailHub: new THREE.Vector3(-0.2, 2.3, 7.0), tailRadius: 0.8,
       maxSpeed: 55, maxBack: 12, maxSide: 16,    // m/s (55 m/s = 198 km/h)
-      accel: 7,                                  // m/s² of speeding up or slowing down
+      accel: 13,                                 // m/s² of speeding up or slowing down
       climb: 9, descend: 7,                      // m/s
-      turnRate: 1.3,                             // radians per second
+      turnRate: 2.4,                             // radians per second (a full circle in about 2.6 s)
+      turnResponse: 6,                           // how quickly it starts and stops turning
       spoolUp: 6,                                // seconds for the rotor to reach flying speed
       ceiling: SETTINGS.cloudBase - 16,          // you can't fly up into the storm cloud
     };
@@ -8145,7 +8149,7 @@
         car.speed *= Math.exp(-8 * dt);              // spikes in the ground: you're not going anywhere
       } else if (throttle > 0) {
         if (car.speed < -0.3) car.speed = Math.min(0, car.speed + CAR.brake * dt);
-        else car.speed += CAR.accel * throttle * (1 - Math.max(car.speed, 0) / CAR.maxSpeed) * dt;
+        else car.speed += CAR.accel * throttle * (1 - (Math.max(car.speed, 0) / CAR.maxSpeed) ** 2) * dt;   // (keeps pulling hard until near top speed)
       } else if (throttle < 0) {
         if (car.speed > 0.3) car.speed = Math.max(0, car.speed - CAR.brake * dt);
         else car.speed = Math.max(-CAR.maxReverse, car.speed + CAR.accel * 0.6 * throttle * dt);
@@ -8157,9 +8161,9 @@
       car.braking = handbrake || (throttle < 0 && car.speed > 0.3) || (throttle > 0 && car.speed < -0.3);
 
       // ---- Steering: the faster you go, the less the front wheels can turn ----
-      // (limited so the tyres never need more than ~0.9 g of sideways grip: turn radius = speed² / grip)
-      const maxSteer = Math.min(0.6, Math.atan((9 * CAR.wheelBase) / Math.max(car.speed * car.speed, 0.01)));
-      car.steer += clamp(steerInput * maxSteer - car.steer, -2.4 * dt, 2.4 * dt);
+      // (limited so the tyres never need more than CAR.grip of sideways grip: turn radius = speed² / grip)
+      const maxSteer = Math.min(CAR.maxSteer, Math.atan((CAR.grip * CAR.wheelBase) / Math.max(car.speed * car.speed, 0.01)));
+      car.steer += clamp(steerInput * maxSteer - car.steer, -CAR.steerSpeed * dt, CAR.steerSpeed * dt);
       car.heading += (car.speed / CAR.wheelBase) * Math.tan(car.steer) * dt;
 
       // ---- The tornado's wind slides the SUV sideways (unless the anchors hold it) ----
@@ -8457,7 +8461,7 @@
         if (heli.landed && climbInput > 0 && lift < 0.999 && flying) prompts.heli = 'spool';
 
         // Turning (pedals): smooth, with gusts kicking the tail round near the tornado
-        heli.yawRate += (turnInput * HELI.turnRate * (heli.landed ? 0 : 1) - heli.yawRate) * clamp(dt * 3, 0, 1);
+        heli.yawRate += (turnInput * HELI.turnRate * (heli.landed ? 0 : 1) - heli.yawRate) * clamp(dt * HELI.turnResponse, 0, 1);
         if (!heli.landed) heli.yawRate += Math.sin(time * 2.7 + 1) * rough * 0.02 * dt * 10;
         heli.yaw += heli.yawRate * dt;
 
