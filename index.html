@@ -779,6 +779,22 @@
         float there = smoothstep(${f(TRACK.end - 6)}, ${f(TRACK.end + 2)}, p.x) * (1.0 - smoothstep(${f(SETTINGS.fieldHalfSize - 1)}, ${f(SETTINGS.fieldHalfSize)}, p.x));
         return vec2(across, there);
       }
+      // Rainwater pooling in the field's dips: x = how much water stands here (0..1), y = the soaked, muddy rim round
+      // it. uPuddles (0..1) grows the longer it rains, so the puddles start in the lowest spots and spread.
+      uniform float uPuddles;
+      vec2 rainPuddle(vec2 p) {
+        float dip = -(sin(p.x * 0.17 + 1.3) * sin(p.y * 0.14 + 0.4) * 0.22          // (the terrain's small bumps, upside down)
+                    + sin(p.x * 0.21 - p.y * 0.17 + 2.1) * 0.09
+                    + sin(p.x * 0.12 + p.y * 0.26) * 0.06) / 0.37;
+        float level = dip * 0.45 + valueNoise(p * 0.23) * 0.4 + valueNoise(p * 0.9 + 4.0) * 0.15;
+        float edge = mix(0.8, 0.53, uPuddles);       // about 0.5% of the field under water at first, 9% after a long soaking
+        vec2 pool = vec2(smoothstep(edge, edge + 0.06, level), smoothstep(edge - 0.1, edge, level));
+        vec2 toPad = abs(p - vec2(PAD_X, PAD_Z)) - PAD_HALF;
+        float keepDry = step(max(toPad.x, toPad.y), 1.5)                            // not on the helicopter pad...
+                      + step(length(p - vec2(SHELTER_X, SHELTER_Z + 4.0)), 7.0)     // ...or round the shelter's doors
+                      + step(${f(SETTINGS.fieldHalfSize - 4)}, max(abs(p.x), abs(p.y)));   // ...or out past the fence
+        return pool * (1.0 - min(keepDry, 1.0));
+      }
     `;
 
 
@@ -821,6 +837,7 @@
       uSatellite: { value: new THREE.Vector4() },          // the satellite tornado's winds
       uBunkerDoors: { value: 0 },                          // how far the storm shelter's doors are open (0..1)
       uWet: { value: 0.6 },                                // how soaked the ground is (0..1): darker soil, water in the ruts
+      uPuddles: { value: 0.2 },                            // how far the puddles have spread (0..1, see rainPuddle)
     };
 
 
@@ -1350,6 +1367,7 @@
         shader.uniforms.uSoilMap = { value: soilSurface.map };
         shader.uniforms.uGrassCenter = grassUniforms.uGrassCenter;
         shader.uniforms.uPatchSize = grassUniforms.uPatchSize;
+        shader.uniforms.uRainHeavy = rainUniforms.uRainHeavy;
         shader.vertexShader = shader.vertexShader
           .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;')
           .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
@@ -1359,7 +1377,29 @@
             uniform sampler2D uSoilMap;
             uniform vec2 uGrassCenter;
             uniform float uPatchSize;
-            uniform float uWet;`)
+            uniform float uWet;
+            uniform float uRainHeavy;
+            // Rings spreading out where raindrops land in the water (about 1 at a ring's crest)
+            float rainRipples(vec2 p, float t) {
+              float total = 0.0;
+              for (int layer = 0; layer < 3; layer++) {
+                float fl = float(layer);
+                vec2 q = p * 1.6 + fl * vec2(0.37, 0.71);                // cells about 60 cm across
+                vec2 cell = floor(q);
+                float cycleT = t * 0.9 + hash12(cell + fl * 19.1) * 9.0;
+                float age = fract(cycleT);
+                vec2 seed = cell + floor(cycleT) * vec2(3.17, 1.93) + fl * 7.0;
+                float drop = step(hash12(seed), 0.45 * uRainHeavy);      // not every cell gets a drop each time
+                vec2 centre = cell + 0.3 + 0.4 * vec2(hash12(seed + 1.3), hash12(seed + 2.9));
+                float d = length(q - centre);
+                float radius = age * 0.3;
+                float width = 0.025 + fwidth(d);
+                float ring = 1.0 - smoothstep(0.0, width, abs(d - radius));
+                ring += 0.5 * (1.0 - smoothstep(0.0, width, abs(d - radius * 0.55)));   // a smaller ring following it
+                total += drop * ring * (1.0 - age) * (1.0 - smoothstep(0.24, 0.3, d));
+              }
+              return min(total, 1.5);
+            }`)
           .replace('#include <map_fragment>', /* glsl */ `
             vec2 wp = vWorldPos.xz;
             if (inRect(wp, SHELTER_HOLE)) discard;     // the storm shelter's steps go down here
@@ -1396,15 +1436,22 @@
             mud *= 1.0 - 0.14 * tread * (1.0 - smoothstep(6.0, 18.0, eyeDistance));
             ground = mix(ground, mud, rut);
 
-            // Rain: the earth is soaked dark and shiny, and water stands in the ruts
+            // Rain: the earth is soaked dark and shiny, and water stands in the ruts and in the field's dips,
+            // spreading the longer it rains
             float earth = max(under * bare, rut);
             ground *= mix(1.0, 0.68, uWet * earth) * mix(1.0, 0.9, uWet);
-            float puddle = rut * rut * smoothstep(0.45, 0.7, valueNoise(wp * vec2(0.5, 1.9) + 11.0) * uWet + 0.18 * uWet);
-            ground = mix(ground, ground * 0.3, puddle);
-            float groundRoughness = mix(mix(0.95, 0.5, uWet * earth), 0.05, puddle);
+            vec2 pool = rainPuddle(wp);
+            float rutWater = rut * rut * smoothstep(0.45, 0.7, valueNoise(wp * vec2(0.5, 1.9) + 11.0) * mix(0.55, 1.0, uPuddles) + 0.15 * uPuddles);
+            float puddle = max(rutWater, pool.x);
+            ground *= mix(1.0, 0.6, pool.y);                          // the soaked, muddy rim
+            ground = mix(ground, ground * 0.28, puddle);               // brown water
+            float groundRoughness = mix(mix(0.95, 0.5, max(uWet * earth, pool.y)), 0.04, puddle);
             vec3 groundGlint = vec3(0.0);
             #ifdef USE_FOG
-              groundGlint = fogColor * puddle * (0.04 + 0.96 * pow(1.0 - cosView, 5.0)) * (0.45 + 0.2 * valueNoise(wp * 6.0));   // the grey sky in the puddles
+              // The grey sky mirrored in the water (brightest seen at a low angle), broken by the rain's rings
+              float sky = 0.04 + 0.96 * pow(1.0 - cosView, 5.0);
+              float rings = rainRipples(wp, uTime) * (1.0 - smoothstep(7.0, 18.0, eyeDistance));
+              groundGlint = fogColor * puddle * (sky * (0.45 + 0.2 * valueNoise(wp * 6.0)) + rings * (0.14 + 0.3 * sky));
             #endif
             diffuseColor.rgb *= ground;`)
           .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = groundRoughness;')
@@ -1497,9 +1544,12 @@
             vec2 track = farmTrack(rootXZ);
             fade *= 1.0 - track.y * (1.0 - smoothstep(0.22, 0.36, abs(abs(track.x) - ${f(TRACK.ruts)})));
             float trodden = track.y * (1.0 - smoothstep(1.2, 2.6, abs(track.x)));
+            // ...and where rainwater pools, it covers the lower part of the blades
+            float pool = rainPuddle(rootXZ).x;
+            fade *= 1.0 - 0.6 * smoothstep(0.4, 1.0, pool);
 
             float t = position.y;
-            float bladeHeight = aParams.y * mix(0.6, 1.35, valueNoise(rootXZ * 0.09)) * fade * (1.0 - 0.55 * trodden);
+            float bladeHeight = aParams.y * mix(0.6, 1.35, valueNoise(rootXZ * 0.09)) * fade * (1.0 - 0.55 * trodden) * (1.0 - 0.45 * pool);
             float bladeWidth = aParams.z * (1.0 - pow(t, 1.6)) * fade;
 
             // How does it bend? Its own natural curl plus the wind.
@@ -3884,6 +3934,113 @@
     }
     scene.add(createRain());
 
+    // Splashes: where a raindrop lands, a few droplets jump up and fall back – off the tops of the grass, or higher
+    // out of the puddles and ruts. Each splash slot lands again and again at new random spots near the camera.
+    const SPLASH = { slots: PHONE ? 700 : 1600, drops: 5, box: 26, cycle: 0.55 };
+    function createSplashes() {
+      const quad = new THREE.PlaneGeometry(2, 2);
+      const geometry = new THREE.InstancedBufferGeometry();
+      geometry.index = quad.index;
+      geometry.setAttribute('position', quad.getAttribute('position'));
+      const count = SPLASH.slots * SPLASH.drops;
+      const seeds = new Float32Array(count * 4);
+      for (let s = 0; s < SPLASH.slots; s++) {
+        const a = random(), b = random(), c = random(), turn = random();
+        for (let d = 0; d < SPLASH.drops; d++) {
+          // the same three numbers for every droplet of a splash, then which way this droplet flies (0..1 of a turn)
+          seeds.set([a, b, c, (d + turn + (random() - 0.5) * 0.6) / SPLASH.drops], (s * SPLASH.drops + d) * 4);
+        }
+      }
+      geometry.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
+      geometry.instanceCount = count;
+      const material = new THREE.ShaderMaterial({
+        uniforms: { ...sharedUniforms, ...rainUniforms, uPadTop: { value: 0 } },
+        transparent: true,
+        depthWrite: false,
+        vertexShader: /* glsl */ `
+          ${GLSL_COMMON}
+          uniform vec3 uRainCenter;
+          uniform float uRainHeavy;
+          uniform vec4 uCarPose;
+          uniform vec4 uHeliPose;
+          uniform float uPadTop;      // height of the helicopter pad's concrete top
+          attribute vec4 aSeed;
+          varying vec2 vCorner;
+          varying float vAlpha;
+          const float BOX = ${f(SPLASH.box)};
+          const float CYCLE = ${f(SPLASH.cycle)};
+          void main() {
+            vCorner = position.xy;
+            float cycleT = uTime / CYCLE + aSeed.x * 17.0;
+            float cycle = floor(cycleT);
+            float age = fract(cycleT) * CYCLE;                  // seconds since the drop landed
+            vec2 key = vec2(aSeed.y * 113.0 + cycle * 0.618, aSeed.z * 71.0 - cycle * 1.37);
+            // Where it lands this time: a random spot in a square round the camera, fixed in the world
+            vec2 spot = vec2(hash12(key), hash12(key + 4.7)) * BOX;
+            spot = mod(spot - uRainCenter.xz + BOX * 0.5, BOX) - BOX * 0.5 + uRainCenter.xz;
+            float show = step(hash12(key + 9.1), 0.5 * uRainHeavy);   // fewer in light rain
+            if (inRect(spot, SHELTER_ENTRY)) show = 0.0;              // (no splashes in the shelter's stairwell...)
+            vec2 toCar = spot - uCarPose.xy;                          // ...under the SUV...
+            float c = cos(uCarPose.z), s = sin(uCarPose.z);
+            if (abs(toCar.x * c - toCar.y * s) < 1.2 && abs(toCar.x * s + toCar.y * c) < 2.8) show = 0.0;
+            vec2 toHeli = spot - uHeliPose.xy;                        // ...or under the helicopter
+            float hc = cos(uHeliPose.z), hs = sin(uHeliPose.z);
+            if (abs(toHeli.x * hc - toHeli.y * hs) < 1.2 && abs(toHeli.x * hs + toHeli.y * hc + 0.4) < 2.7) show = 0.0;
+            // On the helicopter pad they splash off the concrete (but not right on its raised edge)
+            vec2 toPad = abs(spot - vec2(PAD_X, PAD_Z));
+            float onPad = step(max(toPad.x, toPad.y), PAD_HALF - 0.15);
+            if (onPad < 0.5 && max(toPad.x, toPad.y) < PAD_HALF + 0.2) show = 0.0;
+
+            // Water (a puddle or a wheel rut) or grass? Drops hit the grass partway down its blades
+            vec2 track = farmTrack(spot);
+            float rut = track.y * (1.0 - smoothstep(0.22, 0.36, abs(abs(track.x) - ${f(TRACK.ruts)})));
+            float water = rainPuddle(spot).x;
+            float trodden = track.y * (1.0 - smoothstep(1.2, 2.6, abs(track.x)));
+            float onGrass = (1.0 - rut) * (1.0 - smoothstep(0.3, 0.7, water)) * (1.0 - onPad);
+            float grassTop = 0.7 * mix(0.6, 1.35, valueNoise(spot * 0.09)) * (1.0 - 0.55 * trodden) * (1.0 - 0.45 * water);
+            float hitY = terrainHeight(spot) + onGrass * grassTop * mix(0.35, 0.95, hash12(key + 2.2));
+            hitY = mix(hitY, uPadTop + 0.01, onPad);
+
+            // This droplet: thrown out and up, then falling back (bigger splashes off water and concrete)
+            float angle = aSeed.w * 6.2832;
+            float strength = 1.0 + 0.7 * (1.0 - onGrass);
+            float spread = mix(0.3, 0.85, hash12(key + aSeed.w * 7.0)) * strength;
+            float rise = mix(0.8, 1.5, hash12(key + aSeed.w * 13.0)) * strength;
+            vec2 outward = vec2(cos(angle), sin(angle)) * spread;
+            vec3 pos = vec3(spot.x + outward.x * age, hitY + rise * age - 4.9 * age * age, spot.y + outward.y * age);
+            vec3 vel = vec3(outward.x, rise - 9.8 * age, outward.y);
+            float life = rise / 4.9;                            // until it's back down where it started
+            float dist = length(pos - cameraPosition);
+            vAlpha = show * step(age, life) * (1.0 - smoothstep(life * 0.55, life, age)) * (1.0 - smoothstep(7.0, 12.5, dist));
+            if (vAlpha < 0.002) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }   // (off screen)
+
+            // A small blob, stretched along its motion, and never less than about a pixel and a half across
+            vec4 viewPos = viewMatrix * vec4(pos, 1.0);
+            float size = max(0.008, -viewPos.z * 0.0017);
+            vAlpha *= clamp(0.012 / size, 0.35, 1.0);
+            vec3 viewVel = (viewMatrix * vec4(vel, 0.0)).xyz;
+            float speed = length(viewVel.xy);
+            vec2 along = speed > 0.001 ? viewVel.xy / speed : vec2(0.0, 1.0);
+            viewPos.xy += along * position.y * (size + speed * 0.014) + vec2(along.y, -along.x) * position.x * size;   // (this way round, so it faces the camera)
+            gl_Position = projectionMatrix * viewPos;
+          }`,
+        fragmentShader: /* glsl */ `
+          uniform float uRainLight;
+          varying vec2 vCorner;
+          varying float vAlpha;
+          void main() {
+            float a = (1.0 - smoothstep(0.3, 1.0, length(vCorner))) * vAlpha;
+            if (a < 0.003) discard;
+            gl_FragColor = vec4(vec3(0.6, 0.63, 0.66) * uRainLight, a * 0.6);
+          }`,
+      });
+      const splashes = new THREE.Mesh(geometry, material);
+      splashes.frustumCulled = false;
+      return splashes;
+    }
+    const splashes = createSplashes();
+    scene.add(splashes);
+
     const _rainWind = new THREE.Vector2();
     function updateRain(dt) {
       getTornadoWind(camera.position.x, camera.position.z, _rainWind);
@@ -3898,6 +4055,8 @@
       // The ground is soaked through; more so where it pours (it dries a little while the rain is light)
       const wet = clamp(0.5 + 0.25 * (rainUniforms.uRainHeavy.value - 1), 0, 1);
       sharedUniforms.uWet.value += (wet - sharedUniforms.uWet.value) * Math.min(1, dt * 0.2);
+      // Puddles spread while it rains: full after about 3 minutes, sooner in a downpour
+      sharedUniforms.uPuddles.value = Math.min(1, sharedUniforms.uPuddles.value + dt * 0.004 * rainUniforms.uRainHeavy.value);
     }
 
 
@@ -6056,6 +6215,7 @@
       }
       HELIPAD.top = highest + 0.12;
       HELIPAD.lowest = lowest;
+      splashes.material.uniforms.uPadTop.value = HELIPAD.top;   // (rain splashes off the pad's top)
     }
     const onHelipad = (x, z, margin = 0) => Math.abs(x - HELIPAD.x) < HELIPAD.half + margin && Math.abs(z - HELIPAD.z) < HELIPAD.half + margin;
     // The ground you stand, drive or land on: the pad's top or the field
@@ -6104,6 +6264,7 @@
       game.hurtFlash = 0;
       game.impact = 0;
       resetTrees();                 // every tree stands up again
+      sharedUniforms.uPuddles.value = 0.2;   // the puddles start small again
 
       // Park the SUV back where it started
       car.position.set(SUV_START.x, terrainHeight(SUV_START.x, SUV_START.z), SUV_START.z);
@@ -8374,6 +8535,7 @@
       SETTINGS, storm, applyStorm, applyTimeOfDay, player, tornado, car, suv, game, switchView, renderer, scene, camera,
       composer, frame, simulate, grass, startGame, heli, chopper, helipad, HELI, HELIPAD, trees, dust, woodChunks, leafChunks, resetTrees, strikeLightning, openSettings, closeSettings, enterOrLeaveCar, toggleAnchors, keysDown, terrainHeight,
       boarding, ejection, eject, pullEjectHandle, shelter, SHELTER, SHELTER_GROUND, groundHeightAt, isInsideShelter, isUnderground,
+      sharedUniforms, rainUniforms,
     };
   </script>
 </body>
